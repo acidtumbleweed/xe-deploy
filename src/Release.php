@@ -189,6 +189,13 @@ final class Release
         ];
     }
 
+    /** A fresh clone: composer.json asks for packages and there's no vendor/ yet (tests can't load without it). */
+    public static function NeedsComposerInstall(string $dir): bool
+    {
+        $c = is_file("$dir/composer.json") ? json_decode((string)file_get_contents("$dir/composer.json"), true) : null;
+        return is_array($c) && (!empty($c['require']) || !empty($c['require-dev'])) && !is_dir("$dir/vendor");
+    }
+
     /**
      * The job's steps for a plan that's ok. $tests = the ids of the checks to run; $notes = the tag's message (and
      * the release's notes). Throws when the plan isn't ok.
@@ -201,7 +208,12 @@ final class Release
         $steps = [];
         foreach ($plan['tests'] as $t)
             if (in_array($t['id'], $tests, true))
-                $steps[] = ['label' => $t['label'], 'argv' => $t['argv'], 'cwd' => rtrim("$root/{$t['cwd']}", '/')];
+            {
+                $cwd = rtrim("$root/{$t['cwd']}", '/');
+                if (($t['argv'][0] ?? '') === 'composer' && self::NeedsComposerInstall($cwd))
+                    $steps[] = ['label' => 'composer install (its packages aren\'t here yet)', 'argv' => ['composer', 'install', '--no-interaction', '--no-progress'], 'cwd' => $cwd];
+                $steps[] = ['label' => $t['label'], 'argv' => $t['argv'], 'cwd' => $cwd];
+            }
         $tag = $plan['tag'];
         if ($plan['bump'])
         {

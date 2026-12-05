@@ -259,6 +259,22 @@ test('a version already in the files is only tagged', function () use ($jobs) {
     same(['git tag v0.3.0', 'git push origin main', 'git push origin v0.3.0'], array_column(Release::Steps($root, $plan, [], '', 'zeta'), 'label'));
 });
 
+test('a fresh clone gets its composer packages before the tests', function () use ($tmp) {
+    $dir = "$tmp/fresh";
+    @mkdir($dir, 0700, true);
+    file_put_contents("$dir/composer.json", json_encode(['require' => ['php' => '>=8.2'], 'scripts' => ['test' => 'php -v']]));
+    ok(Release::NeedsComposerInstall($dir), 'no vendor/');
+    $plan = ['ok' => true, 'tag' => 'v1.0.0', 'bump' => false, 'tests' => [['id' => 't', 'label' => 'Tests (composer test)', 'argv' => ['composer', 'test'], 'cwd' => '']]];
+    $steps = Release::Steps($dir, $plan + ['version' => '1.0.0', 'files' => [], 'branch' => 'main', 'repo' => null, 'workflow' => null], ['t'], '', 'fresh');
+    same(['composer', 'install', '--no-interaction', '--no-progress'], $steps[0]['argv']);
+    same(['composer', 'test'], $steps[1]['argv']);
+    mkdir("$dir/vendor");
+    ok(!Release::NeedsComposerInstall($dir), 'with vendor/');
+    file_put_contents("$dir/composer.json", json_encode(['scripts' => ['test' => 'php -v']]));
+    rmdir("$dir/vendor");
+    ok(!Release::NeedsComposerInstall($dir), 'nothing to install');
+});
+
 test('a failed check changes nothing', function () use ($jobs) {
     $root = project('eta', ['tests/ok.php' => "<?php echo \"a test failed\\n\"; exit(1);\n"]);
     $head = trim(sh(['git', 'rev-parse', 'HEAD'], $root));
