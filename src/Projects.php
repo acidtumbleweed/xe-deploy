@@ -101,15 +101,23 @@ final class Projects
     /** xe-developer's projects (its paths), [] when it isn't installed or can't be read. */
     private function FromXeDeveloper(): array
     {
-        if ($this->xeDeveloperDb === null || !is_file($this->xeDeveloperDb) || !extension_loaded('pdo_sqlite'))
+        // SQLite3, not PDO: the static PHP with sodium (static-php.dev's bulk set) has no pdo_sqlite.
+        if ($this->xeDeveloperDb === null || !is_file($this->xeDeveloperDb) || !class_exists(\SQLite3::class))
             return [];
         try
         {
-            $db = new \PDO('sqlite:' . $this->xeDeveloperDb, null, null, [\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION]);
+            $db = new \SQLite3($this->xeDeveloperDb, SQLITE3_OPEN_READONLY);
+            $db->enableExceptions(true);
+            $db->busyTimeout(2000);
             $db->exec('PRAGMA query_only = 1');
-            return $db->query('SELECT path FROM projects ORDER BY path')->fetchAll(\PDO::FETCH_COLUMN);
+            $rows = $db->query('SELECT path FROM projects ORDER BY path');
+            $paths = [];
+            while (($row = $rows->fetchArray(SQLITE3_NUM)) !== false)
+                $paths[] = (string) $row[0];
+            $db->close();
+            return $paths;
         }
-        catch (\PDOException)
+        catch (\Exception)
         {
             return [];
         }

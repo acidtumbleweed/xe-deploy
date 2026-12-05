@@ -1,14 +1,14 @@
 {
     "id": "com.acidtumbleweed.xedeploy",
     "name": "xe-deploy",
-    "version": "0.2.1",
+    "version": "0.2.2",
     "description": "Follow your projects and release them: version, tag, push, and watch GitHub build the release.",
     "docroot": "public",
     "entry": "public/index.php",
     "start": "/",
     "php": {
         "version": ">=8.2",
-        "extensions": ["pdo_sqlite", "json", "mbstring", "sodium"],
+        "extensions": ["sqlite3", "json", "mbstring", "sodium"],
         "ini": { "memory_limit": "256M", "max_execution_time": "180" },
         "workers": 6
     },

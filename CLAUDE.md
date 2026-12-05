@@ -8,7 +8,7 @@ of its own: settings.json in its data folder.
   Programs are argv lists (`Proc::Run`, job steps), never a shell. The only text from people that reaches a program is
   the release notes (an argument to `git tag -m` / `gh release`).
 - **Projects** = xe-developer's `projects` table (its SQLite beside our data folder, `Projects::XeDeveloperDb`, read
-  with `PRAGMA query_only`: never write it) + setting `projects`; removing one of xe-developer's = setting `hidden`.
+  with `SQLite3` read-only + `PRAGMA query_only`: never write it; not PDO, the bundled bulk PHP has no pdo_sqlite) + setting `projects`; removing one of xe-developer's = setting `hidden`.
 - **Recipe** (`Recipe::For`): version files (kinds json | cargo | regex; `Write()` replaces only the version's bytes,
   plus the crate's `Cargo.lock` entry), checks, tag prefix, branch, the tag workflow (secrets: `secrets.X || …` =
   optional). `xe-deploy.json` overrides. A new kind of project = a branch in `Detect()`/`DetectChecks()` + README table.
