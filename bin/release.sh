@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Builds this app as one file people can download and run: <command>-linux-<arch> + .sha256 in dist/release/.
+# It carries its own PHP (a static build from static-php.dev), so nothing needs installing to run it.
+#
+#   bin/release.sh [version]     version = the tag without "v": must match phpxe-desktop.json's "version"
+#
+# Environment: PHPXE_DESKTOP = the phpxe-desktop program (default: the one on PATH); RUNTIME = a runtime already in
+# phpxe-desktop's store to bundle instead of downloading one; PHP_MINOR = the PHP to download (default 8.3);
+# PHPXE_SIGNING_KEY = your signing key (the hex in ~/.config/phpxe-desktop/signing.key): the file gets a .sig.
+# The code is protected as phpxe-desktop.json's build.protect says.
+# Used by .github/workflows/release.yml; works the same on your own computer.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+tool=${PHPXE_DESKTOP:-phpxe-desktop}
+minor=${PHP_MINOR:-8.3}
+arch=$(uname -m)
+static=https://dl.static-php.dev/static-php-cli/common/
+
+manifest() { php -r 'echo json_decode(file_get_contents("phpxe-desktop.json"), true)[$argv[1]] ?? "";' "$1"; }
+name=$(manifest name)
+version=$(manifest version)
+command=$(php -r '$m = json_decode(file_get_contents("phpxe-desktop.json"), true); echo $m["install"]["command"] ?? trim(preg_replace("~[^a-z0-9]+~", "-", strtolower($m["name"])), "-");')
+
+if [ -n "${1:-}" ] && [ "$1" != "$version" ]; then
+    echo "phpxe-desktop.json says version $version, the tag says $1: change one of them." >&2
+    exit 1
+fi
+
+[ -d vendor ] || composer install --no-dev --no-progress --no-interaction
+
+runtime=${RUNTIME:-}
+if [ -z "$runtime" ]; then
+    file=$(curl -fsSL "$static" | grep -o "php-$minor\.[0-9]*-cli-linux-$arch\.tar\.gz" | sort -uV | tail -1)
+    [ -n "$file" ] || { echo "static-php.dev has no PHP $minor for $arch." >&2; exit 1; }
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    echo "Downloading $file"
+    curl -fsSL -o "$work/$file" "$static$file"
+    mkdir -p "$work/unpacked" "$work/runtime/bin"
+    tar -xzf "$work/$file" -C "$work/unpacked"
+    php_bin=$(find "$work/unpacked" -type f -name php | head -1)
+    [ -n "$php_bin" ] || { echo "There's no php in $file." >&2; exit 1; }
+    install -m 755 "$php_bin" "$work/runtime/bin/php"
+    "$work/runtime/bin/php" -n -r 'echo json_encode(["version" => PHP_VERSION, "extensions" => array_map("strtolower", get_loaded_extensions()), "kind" => "static", "target" => php_uname("m") . "-linux"], JSON_PRETTY_PRINT), "\n";' > "$work/runtime/runtime.json"
+    runtime="php-$minor-release"
+    "$tool" runtime import "$work/runtime" --name "$runtime"
+fi
+
+out="dist/release/$command-linux-$arch"
+mkdir -p dist/release
+"$tool" build . --mode bundled --runtime "$runtime" -o "$out"
+(cd dist/release && sha256sum "$(basename "$out")" > "$(basename "$out").sha256")
+if [ -n "${PHPXE_SIGNING_KEY:-}" ]; then
+    "$tool" sign "$out" --key env
+else
+    rm -f "$out.sig"
+    echo "Not signed (no PHPXE_SIGNING_KEY)."
+fi
+echo "$name $version: $out"

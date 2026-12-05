@@ -1,0 +1,89 @@
+# xe-deploy
+
+Follow your projects and release them without typing git commands. xe-deploy is a
+[phpxe-desktop](https://github.com/acidtumbleweed/phpxe-desktop) app: one file that carries its own PHP.
+
+**Get it:** install it from xe-market, or download `xe-deploy-linux-x86_64` (or `-aarch64`) from the
+[latest release](https://github.com/acidtumbleweed/xe-deploy/releases/latest), make it executable and run it:
+
+```bash
+chmod +x xe-deploy-linux-x86_64 && ./xe-deploy-linux-x86_64
+```
+
+It needs `git`. For private repositories, the repository's secrets and adding your notes to a release, it also uses
+GitHub's [`gh`](https://cli.github.com/) signed in (`gh auth login`).
+
+## What it shows
+
+- **All projects**: every app you've opened in **xe-developer** (read from its own list, never changed) and any folder
+  you add here. For each one: its version, its last release, the commits since then, uncommitted changes, commits not
+  pushed or not pulled, and its last commit.
+- **A project**: the commits that would go into the next release, what's uncommitted, how it's released (below), its
+  GitHub releases (with their files and download counts) and its GitHub Actions builds.
+
+xe-developer opens a project here with its 🚀 Release button (it runs `xe-deploy <folder>`).
+
+## Releasing
+
+**🚀 Release…** asks for the version (the next patch, minor or major, or your own; a version already in the files but
+not tagged yet comes first) and the release notes (drafted from the commits since the last release). Then it checks,
+changing nothing but a `git fetch`:
+
+- it's on the main branch, with nothing uncommitted, and not behind GitHub;
+- the version is newer than the last release, and its tag is taken neither here nor on GitHub;
+- the version files agree (if they don't, the release sets them all);
+- what GitHub will do with the tag: the workflow that builds the release, and whether the secrets it reads are set
+  (a missing `PHPXE_SIGNING_KEY` means an unsigned release that xe-market won't install).
+
+**Release vX** then runs, showing each step and what it printed:
+
+1. the project's checks (its tests: you can untick them);
+2. the version into its files, and `git commit -m "Release vX"` of only those files;
+3. `git tag -a vX` with your notes as its message;
+4. `git push` of the branch, then of the tag.
+
+From there GitHub's workflow builds the release. xe-deploy follows the build until the release appears, then puts your
+notes at the top of it. A project without a tag workflow gets a GitHub release made by `gh release create` (notes,
+no files).
+
+If something fails before the push, nothing reached GitHub: **Undo it here** deletes the tag and takes back the release
+commit (and only that commit). If the push itself failed (offline, signed out), **Push again**. A tag that's on GitHub
+is never taken back: release the next version instead.
+
+## How it finds the version
+
+| File | What it changes |
+|---|---|
+| `phpxe-desktop.json`, `package.json`, `composer.json` | the top-level `"version"` |
+| `Cargo.toml` (at the top or one folder down, like `launcher/`) | `[package] version`, and that package in the `Cargo.lock` beside it |
+| `src/Config.php` | `const VERSION = '…'` (xepress) |
+
+Only the version itself changes: the rest of each file stays byte for byte. The checks are the project's
+`composer test`, `cargo test`, `npm test`, or `php tests/run.php`. Releases are tagged `v<version>`.
+
+An `xe-deploy.json` at the project's top changes any of this:
+
+```json
+{
+    "tagPrefix": "v",
+    "branch": "main",
+    "versionFiles": [{ "file": "src/Version.php", "pattern": "VERSION = '([^']+)'" }],
+    "checks": [{ "label": "Tests", "run": "composer test", "cwd": "" }],
+    "noDetect": false
+}
+```
+
+`versionFiles` are added to the ones found (a `pattern`'s first group is the version), `checks` replace the ones found,
+and `noDetect: true` turns finding them off.
+
+## Developing
+
+```bash
+composer install && composer build
+composer test
+PHP_CLI_SERVER_WORKERS=4 php -S 127.0.0.1:8180 -t public
+```
+
+In a browser it keeps its data in `storage/`; `XEDEPLOY_XEDEV_DB` points it at an xe-developer database. Releases of
+xe-deploy itself are built by `.github/workflows/release.yml` on a pushed `v<version>` tag (`bin/release.sh`, signed
+with the repository secret `PHPXE_SIGNING_KEY`), so xe-deploy can release itself.

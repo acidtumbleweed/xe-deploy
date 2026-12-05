@@ -1,0 +1,38 @@
+{
+    "id": "com.acidtumbleweed.xedeploy",
+    "name": "xe-deploy",
+    "version": "0.1.0",
+    "description": "Follow your projects and release them: version, tag, push, and watch GitHub build the release.",
+    "docroot": "public",
+    "entry": "public/index.php",
+    "start": "/",
+    "php": {
+        "version": ">=8.2",
+        "extensions": ["pdo_sqlite", "json", "mbstring"],
+        "ini": { "memory_limit": "256M", "max_execution_time": "180" },
+        "workers": 6
+    },
+    "window": {
+        "width": 1280,
+        "height": 840,
+        "minWidth": 860,
+        "minHeight": 560,
+        "icon": "icon.png",
+        "background": "#16181c"
+    },
+    "build": {
+        "mode": "bundled",
+        "protect": "pack",
+        "before": ["vendor/bin/phpxe build pages build --config=phpxe.json --format=php"],
+        "exclude": ["*.md", "tests/", "pages/", "composer.lock", "storage/", "dist/", "bin/release.sh"]
+    },
+    "dev": {
+        "watch": ["pages", "components", "src", "public"],
+        "run": ["vendor/bin/phpxe build pages build --config=phpxe.json --format=php"]
+    },
+    "install": {
+        "prompt": true,
+        "categories": ["Development"],
+        "openUrl": "/open?path={path}"
+    }
+}

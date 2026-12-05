@@ -1,0 +1,62 @@
+<?php
+
+// Runs one job (see src/Jobs.php): php bin/job.php <jobs>/<id>.json
+// Started in its own session by setsid, its output already going to <id>.log. Runs the steps in order and writes
+// <id>.exit with how it ended.
+
+$specFile = $argv[1] ?? '';
+$spec = is_file($specFile) ? json_decode((string)file_get_contents($specFile), true) : null;
+if (!is_array($spec))
+{
+    fwrite(STDERR, "No job at $specFile\n");
+    exit(2);
+}
+$base = substr($specFile, 0, -5);
+file_put_contents("$base.pid", (string)getmypid());
+$log = "$base.log";
+$finish = function (array $exit) use ($base) {
+    file_put_contents("$base.exit", json_encode($exit + ['at' => time()], JSON_UNESCAPED_SLASHES));
+};
+
+$steps = $spec['steps'] ?? [];
+foreach ($steps as $i => $step)
+{
+    $label = $step['label'] ?? implode(' ', $step['argv'] ?? []);
+    file_put_contents($log, ($i ? "\n" : '') . "▶ $label\n", FILE_APPEND);
+    // A file to write (e.g. a manifest into a folder an earlier step made).
+    if (isset($step['write']))
+    {
+        $ok = is_dir(dirname($step['write']['path'])) && file_put_contents($step['write']['path'], $step['write']['content']) !== false;
+        file_put_contents($log, $ok ? "Wrote {$step['write']['path']}\n" : "Couldn't write {$step['write']['path']}\n", FILE_APPEND);
+        if (!$ok)
+        {
+            $finish(['code' => 1, 'step' => $i]);
+            exit(1);
+        }
+        continue;
+    }
+    $cwd = $step['cwd'] ?? null;
+    if ($cwd !== null && !is_dir($cwd))
+    {
+        file_put_contents($log, "The folder $cwd isn't there.\n", FILE_APPEND);
+        $finish(['code' => 1, 'step' => $i]);
+        exit(1);
+    }
+    $io = [0 => ['file', '/dev/null', 'r'], 1 => ['file', $log, 'a'], 2 => ['file', $log, 'a']];
+    $p = @proc_open($step['argv'], $io, $pipes, $cwd, $spec['env'] ?? null);
+    if (!is_resource($p))
+    {
+        file_put_contents($log, "Couldn't start {$step['argv'][0]}: is it installed?\n", FILE_APPEND);
+        $finish(['code' => 127, 'step' => $i]);
+        exit(1);
+    }
+    $code = proc_close($p);
+    if ($code !== 0)
+    {
+        file_put_contents($log, "\n✗ That ended with code $code.\n", FILE_APPEND);
+        $finish(['code' => $code, 'step' => $i]);
+        exit(1);
+    }
+}
+file_put_contents($log, "\n✓ Done.\n", FILE_APPEND);
+$finish(['code' => 0]);

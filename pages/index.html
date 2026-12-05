@@ -1,0 +1,52 @@
+<layout title="xe-deploy" script="deploy">
+<div class="app">
+    <aside class="side">
+        <h1 class="brand"><img src="/icon.png" alt="" width="26" height="26"> xe-deploy</h1>
+        <button type="button" class="overview-link" data-overview>All projects</button>
+        <input type="search" placeholder="Find a project" data-filter aria-label="Find a project">
+        <ul class="projects" data-projects><li class="muted">Reading your projects…</li></ul>
+        <div class="side-foot">
+            <button type="button" data-add>＋ Add a project</button>
+            <p class="small muted" data-gh></p>
+        </div>
+    </aside>
+
+    <main class="main" data-main></main>
+
+    <div class="modal" data-release hidden>
+        <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="release-title">
+            <header>
+                <h2 id="release-title">Release <span data-r-name></span></h2>
+                <button type="button" class="close" data-r-close aria-label="Close">✕</button>
+            </header>
+            <div class="dialog-body">
+                <section>
+                    <h3>Version</h3>
+                    <div class="versions" data-r-versions></div>
+                    <p class="small muted" data-r-from></p>
+                </section>
+                <section>
+                    <h3>Release notes</h3>
+                    <textarea rows="7" data-r-notes placeholder="What's new (Markdown). Drafted from the commits since the last release."></textarea>
+                    <p class="small muted">They go in the tag, and at the top of the GitHub release once it's built.</p>
+                </section>
+                <section data-r-tests-box>
+                    <h3>Before it goes out</h3>
+                    <div data-r-tests></div>
+                </section>
+                <section>
+                    <h3>Checks <button type="button" class="link" data-r-recheck>check again</button></h3>
+                    <ul class="checks" data-r-checks><li class="muted">Checking…</li></ul>
+                </section>
+            </div>
+            <footer>
+                <span class="small muted" data-r-summary></span>
+                <button type="button" data-r-cancel>Cancel</button>
+                <button type="button" class="primary" data-r-go disabled>Release</button>
+            </footer>
+        </div>
+    </div>
+
+    <div class="toast" data-toast hidden></div>
+</div>
+</layout>
