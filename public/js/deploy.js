@@ -95,6 +95,7 @@ function renderSide() {
     </button></li>`).join('')
     : `<li class="muted small">${state.projects.length ? 'No project matches.' : 'No projects yet: add a folder, or open apps in xe-developer.'}</li>`;
   qs('[data-overview]').classList.toggle('active', state.current === null);
+  qs('[data-keys]').classList.toggle('active', state.current === KEYS);
 }
 
 qs('[data-projects]').addEventListener('click', (e) => {
@@ -103,6 +104,7 @@ qs('[data-projects]').addEventListener('click', (e) => {
 });
 qs('[data-filter]').addEventListener('input', renderSide);
 qs('[data-overview]').addEventListener('click', () => show(null));
+qs('[data-keys]').addEventListener('click', () => show(KEYS));
 qs('[data-add]').addEventListener('click', async () => {
   let path = null;
   if (window.phpxe?.dialog) {
@@ -125,14 +127,191 @@ qs('[data-add]').addEventListener('click', async () => {
 
 // region pages
 
+const KEYS = '#keys';
+
 function show(path) {
   state.current = path;
   state.token++;
-  history.replaceState(null, '', path ? '/#p=' + encodeURIComponent(path) : '/');
+  history.replaceState(null, '', path === KEYS ? '/#keys' : path ? '/#p=' + encodeURIComponent(path) : '/');
   renderSide();
-  if (path) renderProject(path);
+  if (path === KEYS) renderKeys();
+  else if (path) renderProject(path);
   else renderOverview();
 }
+
+// region keys
+
+const short = (k) => (k ? `${k.slice(0, 12)}…${k.slice(-6)}` : '');
+
+async function copyText(text, what) {
+  try {
+    if (window.phpxe?.clipboard?.write) await window.phpxe.clipboard.write(text);
+    else await navigator.clipboard.writeText(text);
+    toast(`${what} copied.`);
+  } catch { window.prompt(`Copy ${what}:`, text); }
+}
+
+/** Asks for a passphrase (twice when making something new). Null when cancelled or they differ. */
+function passphrase(twice, min) {
+  const a = window.prompt(twice ? `A passphrase for the encrypted copy (at least ${min} characters; a few words is good).\n\nWithout it nobody can use the key, and neither can you: keep it somewhere safe too.` : 'The passphrase it was saved with:');
+  if (a === null) return null;
+  if (twice) {
+    const b = window.prompt('The same passphrase again:');
+    if (b === null) return null;
+    if (a !== b) { toast('The two passphrases differ: nothing was done.', true); return null; }
+  }
+  return a;
+}
+
+async function pickFolder() {
+  let path = null;
+  if (window.phpxe?.dialog) path = (await window.phpxe.dialog.open({ directory: true, title: 'A drive or folder for the keys' }))?.[0] ?? null;
+  else path = window.prompt('A drive or folder, as a full path:');
+  if (!path) return null;
+  try { return (await api('/api/keys/place', { path: path.trim() })).place; } catch (err) { toast(err.message, true); return null; }
+}
+
+async function renderKeys() {
+  const token = state.token;
+  const main = qs('[data-main]');
+  main.innerHTML = '<p class="muted">Reading your keys…</p>';
+  let k;
+  try { k = await get('/api/keys'); } catch (err) { main.innerHTML = `<div class="box"><p class="bad-text">${h(err.message)}</p></div>`; return; }
+  state.extraPlaces ??= [];
+  // Folders picked by hand: read again, so what they hold is current.
+  state.extraPlaces = (await Promise.all(state.extraPlaces.map((p) => api('/api/keys/place', { path: p.path }).then((r) => r.place).catch(() => null)))).filter(Boolean);
+  if (token !== state.token) return;
+  const places = [...k.drives, ...state.extraPlaces.filter((p) => !k.drives.some((d) => d.path === p.path))];
+  const m = k.main;
+  const backup = k.backup || places.find((p) => p.backup)?.backup || null;
+  const mainSaved = m.public && places.some((p) => p.main === m.public);
+  const backupPlaces = places.filter((p) => p.backup);
+  const keysJson = JSON.stringify([m.public, backup].filter(Boolean));
+  main.innerHTML = `
+    <div class="head"><div class="head-text"><h2>🔑 Signing keys</h2>
+      <p class="muted">Releases are signed so xe-market can check they're yours. The <b>main key</b> signs them (on GitHub as the
+      secret <code>PHPXE_SIGNING_KEY</code>); the <b>backup key</b> lives only on drives and can vouch for a new main key if the main
+      one is ever lost or leaked.</p></div>
+      <div class="actions"><button type="button" data-k-reload>↻ Refresh</button></div></div>
+
+    <div class="cols">
+      <div>
+        <div class="box"><h3>Main key</h3>
+          ${m.exists && m.public ? `<ul class="list">
+              <li><span class="muted">Public key</span><span class="grow mono" title="${h(m.public)}">${h(short(m.public))}</span><button type="button" class="link" data-copy="${h(m.public)}" data-what="The public key">copy</button></li>
+              <li><span class="muted">File</span><span class="grow mono small">${h(m.file)}</span></li>
+              <li><span class="muted">Backup's word</span><span class="grow">${m.endorsements.length ? 'the backup vouches for it (sent as <code>PHPXE_SIGNING_ENDORSEMENTS</code>)' : '<span class="muted">none needed</span>'}</span></li>
+              <li><span class="muted">On a drive</span><span class="grow">${mainSaved ? '<span class="good-text">✓ an encrypted copy</span>' : '<span class="warn-text">not yet: save a copy below</span>'}</span></li>
+            </ul>`
+          : m.exists ? `<p class="bad-text">${h(m.file)}: ${h(m.problem || 'it can\'t be read')}</p>`
+          : `<p>There's no main key on this computer yet.</p>
+             <div class="actions"><button type="button" class="primary" data-k-make>Make the main key</button>
+             <span class="small muted">or put it back from a drive below.</span></div>`}
+        </div>
+
+        <div class="box"><h3>Backup key</h3>
+          ${backup ? `<ul class="list"><li><span class="muted">Public key</span><span class="grow mono" title="${h(backup)}">${h(short(backup))}</span><button type="button" class="link" data-copy="${h(backup)}" data-what="The backup's public key">copy</button></li>
+              <li><span class="muted">Kept on</span><span class="grow">${backupPlaces.length ? backupPlaces.map((p) => h(p.name)).join(', ') : '<span class="warn-text">no drive plugged in holds it</span>'}</span></li></ul>
+              ${backupPlaces.length === 1 ? '<p class="small warn-text">Only one copy: copy it to a second drive and keep that somewhere else.</p>' : ''}`
+          : '<p class="muted">None yet. Plug in a USB drive and make it there: it\'s made straight onto the drive, encrypted, and never kept on this computer.</p>'}
+        </div>
+
+        <div class="box"><h3>For your listings</h3>
+          <p class="small muted">An xe-market listing names both public keys, so installs trust the backup too.</p>
+          <pre class="mono small keys-json">"keys": ${h(keysJson)}</pre>
+          <button type="button" data-copy="${h('"keys": ' + keysJson)}" data-what="The keys line" ${m.public ? '' : 'disabled'}>Copy</button>
+        </div>
+      </div>
+
+      <div>
+        <div class="box"><h3>Drives</h3>
+          ${places.length ? `<ul class="list drives">${places.map((p, i) => `<li>
+              <span class="grow"><b>${h(p.name)}</b> <span class="small muted mono">${h(p.path)}</span><br>
+                ${Object.keys(p.plain || {}).filter((f) => p.plain[f] !== m.public).map((f) => `<span class="small warn-text">${h(f)} isn't encrypted (${h(short(p.plain[f]))})</span><br>`).join('')}
+                <span class="small">${[p.main ? (p.main === m.public ? '<span class="good-text">main key ✓</span>' : `<span class="warn-text">another main key (${h(short(p.main))})</span>`) : '', p.backup ? '<span class="good-text">backup key ✓</span>' : ''].filter(Boolean).join(' · ') || '<span class="muted">no keys</span>'}${p.writable ? '' : ' · <span class="bad-text">read-only</span>'}</span></span>
+              <span class="actions">
+                ${Object.keys(p.plain || {}).filter((f) => p.plain[f] !== m.public).map((f) => `<button type="button" class="primary" data-k-encrypt="${i}" data-file="${h(f)}">Encrypt ${h(f)}</button>`).join('')}
+                ${m.public && p.writable ? `<button type="button" data-k-save="${i}">${p.main === m.public ? 'Save again' : 'Save the main key'}</button>` : ''}
+                ${!p.backup && p.writable && !backup ? `<button type="button" data-k-backup="${i}">Make the backup key here</button>` : ''}
+                ${(p.main || p.backup) && places.length > 1 ? `<button type="button" data-k-copyto="${i}">Copy to…</button>` : ''}
+                ${p.main && !m.exists ? `<button type="button" class="primary" data-k-restore="${i}">Put the main key back</button>` : ''}
+                ${p.backup && m.exists ? `<button type="button" class="danger" data-k-replace="${i}">Replace the main key…</button>` : ''}
+              </span></li>`).join('')}</ul>`
+          : '<p class="muted">No drive is plugged in. Plug in a USB drive (it shows here), or pick a folder.</p>'}
+          <p><button type="button" class="link" data-k-folder>Use another folder…</button></p>
+          <p class="small muted">Copies go in a <code>phpxe-keys</code> folder, encrypted with a passphrase you choose (never stored), with a README and
+          <code>decrypt-key.php</code> to open them without xe-deploy. Keep two drives in different places.</p>
+        </div>
+
+        <div class="box"><h3>GitHub</h3>
+          ${k.projects.length ? `<ul class="list">${k.projects.map((p) => `<li>
+              <span class="grow"><b>${h(p.name)}</b> <span class="small muted">${h(p.repo)}</span><br><span class="small">${p.secret === true ? '<span class="good-text">PHPXE_SIGNING_KEY is set</span>' : p.secret === false ? '<span class="bad-text">PHPXE_SIGNING_KEY is missing: releases would be unsigned</span>' : '<span class="muted">can\'t see its secrets (sign in with gh)</span>'}${m.endorsements.length && p.readsVariable ? (p.variable === m.endorsements.join('\n') ? ' · <span class="good-text">endorsement set</span>' : ' · <span class="warn-text">endorsement not set</span>') : ''}</span></span>
+              <span class="actions">${k.gh && m.public ? `<button type="button" data-k-gh="${h(p.repo)}">${p.secret ? 'Set again' : 'Set the secret'}</button>` : ''}
+              <a class="small" href="https://github.com/${h(p.repo)}/settings/secrets/actions" target="_blank" rel="noopener">on GitHub</a></span></li>`).join('')}</ul>
+            ${k.gh && m.public && k.projects.some((p) => p.secret !== true) ? '<button type="button" class="primary" data-k-gh-all>Set it everywhere it\'s missing</button>' : ''}`
+          : '<p class="muted">None of your projects has a release workflow that reads <code>PHPXE_SIGNING_KEY</code>.</p>'}
+          ${k.gh ? '<p class="small muted">Set with <code>gh secret set</code>: the key goes to gh on its input, never on a command line.</p>'
+            : '<p class="small muted"><code>gh</code> isn\'t signed in (<code>gh auth login</code>). Meanwhile, copy the key and add it under the repository\'s Settings → Secrets → Actions as <code>PHPXE_SIGNING_KEY</code>.</p>'}
+          ${m.public ? '<button type="button" data-k-copy-secret>Copy the main key (secret)</button>' : ''}
+        </div>
+      </div>
+    </div>`;
+
+  const run = async (btn, fn, done) => {
+    btn.disabled = true;
+    try { const r = await fn(); if (done) toast(typeof done === 'function' ? done(r) : done); renderKeys(); }
+    catch (err) { toast(err.message, true); btn.disabled = false; }
+  };
+  qs('[data-k-reload]', main).onclick = () => renderKeys();
+  qsa('[data-copy]', main).forEach((b) => (b.onclick = () => copyText(b.dataset.copy, b.dataset.what)));
+  const make = qs('[data-k-make]', main);
+  if (make) make.onclick = () => run(make, () => api('/api/keys/main'), 'The main key is made: save an encrypted copy to a drive next.');
+  qs('[data-k-folder]', main).onclick = async () => {
+    const p = await pickFolder();
+    if (p) { state.extraPlaces = [...state.extraPlaces.filter((x) => x.path !== p.path), p]; renderKeys(); }
+  };
+  qsa('[data-k-save]', main).forEach((b) => (b.onclick = () => {
+    const pass = passphrase(true, k.minPassphrase);
+    if (pass !== null) run(b, () => api('/api/keys/save', { path: places[b.dataset.kSave].path, passphrase: pass }), 'An encrypted copy of the main key is on the drive.');
+  }));
+  qsa('[data-k-backup]', main).forEach((b) => (b.onclick = () => {
+    const pass = passphrase(true, k.minPassphrase);
+    if (pass !== null) run(b, () => api('/api/keys/backup', { path: places[b.dataset.kBackup].path, passphrase: pass }), 'The backup key is on the drive: add its public key to your listings, then copy it to a second drive.');
+  }));
+  qsa('[data-k-encrypt]', main).forEach((b) => (b.onclick = () => {
+    if (!confirm(`Encrypt ${b.dataset.file} as this drive's backup key?\n\nIt's saved in phpxe-keys/ with a passphrase, opened again to check, and then the unencrypted ${b.dataset.file} is deleted from the drive.`)) return;
+    const pass = passphrase(true, k.minPassphrase);
+    if (pass !== null) run(b, () => api('/api/keys/encrypt', { path: places[b.dataset.kEncrypt].path, file: b.dataset.file, passphrase: pass }), 'It\'s encrypted, and the plain file is gone. Copy it to a second drive too.');
+  }));
+  qsa('[data-k-copyto]', main).forEach((b) => (b.onclick = () => {
+    const from = places[b.dataset.kCopyto];
+    const others = places.filter((p) => p.path !== from.path && p.writable);
+    const choice = window.prompt(`Copy the keys on ${from.name} (as they are, still encrypted) to which one?\n\n${others.map((p, i) => `${i + 1}. ${p.name} (${p.path})`).join('\n')}`, '1');
+    const to = others[parseInt(choice ?? '', 10) - 1];
+    if (to) run(b, () => api('/api/keys/copy', { from: from.path, to: to.path }), `Copied to ${to.name}.`);
+  }));
+  qsa('[data-k-restore]', main).forEach((b) => (b.onclick = () => {
+    const pass = passphrase(false);
+    if (pass !== null) run(b, () => api('/api/keys/restore', { path: places[b.dataset.kRestore].path, passphrase: pass }), 'The main key is back on this computer.');
+  }));
+  qsa('[data-k-replace]', main).forEach((b) => (b.onclick = () => {
+    if (!confirm('Replace the main key?\n\nOnly do this when it\'s lost or leaked. The backup key (from this drive) vouches for a new main key, so people\'s installs accept it. Afterwards: set the secret on GitHub again (and the endorsement variable), save the new key to your drives, and change your listings\' keys.\n\nThe old key file is moved aside, not deleted.')) return;
+    const pass = passphrase(false);
+    if (pass !== null) run(b, () => api('/api/keys/replace', { path: places[b.dataset.kReplace].path, passphrase: pass }), 'A new main key, vouched for by the backup. Next: GitHub, your drives and your listings.');
+  }));
+  qsa('[data-k-gh]', main).forEach((b) => (b.onclick = () => run(b, () => api('/api/keys/github', { repo: b.dataset.kGh }), (r) => `Set on ${b.dataset.kGh}${r.variable ? ' (with the endorsement)' : ''}.`)));
+  const all = qs('[data-k-gh-all]', main);
+  if (all) all.onclick = () => run(all, async () => {
+    for (const p of k.projects.filter((x) => x.secret !== true)) await api('/api/keys/github', { repo: p.repo });
+  }, 'Set everywhere it was missing.');
+  const sec = qs('[data-k-copy-secret]', main);
+  if (sec) sec.onclick = async () => {
+    if (!confirm('Copy the main key itself? It\'s secret: paste it only into GitHub\'s secret form, then copy something else over it.')) return;
+    try { const r = await api('/api/keys/secret'); await copyText(r.key, 'The main key'); } catch (err) { toast(err.message, true); }
+  };
+}
+
+// endregion
 
 function renderOverview() {
   const main = qs('[data-main]');
@@ -529,6 +708,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     try { path = (await api('/api/projects/add', { path: opened })).project.path; await loadProjects(); }
     catch (err) { toast(err.message, true); path = null; }
   }
+  if (!opened && location.hash === '#keys') { show(KEYS); return; }
   show(path && state.projects.some((p) => p.path === path.replace(/\/+$/, '')) ? path.replace(/\/+$/, '') : null);
 })();
 

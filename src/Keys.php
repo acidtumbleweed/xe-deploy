@@ -1,0 +1,526 @@
+<?php
+
+namespace XeDeploy;
+
+/**
+ * The signing keys phpxe-desktop releases are signed with (see phpxe-desktop's README "Signing" and "A backup key"):
+ *
+ * - the **main key** = phpxe-desktop's own key file (~/.config/phpxe-desktop/signing.key: the 32-byte Ed25519 seed in
+ *   hex, 0600, + signing.pub, + signing.key.endorsements), which CI gets as the secret PHPXE_SIGNING_KEY;
+ * - the **backup key**, made straight onto a drive and never kept on this computer, which can vouch for a new main key.
+ *
+ * Copies on drives are always encrypted with a passphrase (Argon2id + XSalsa20-Poly1305, libsodium) in a folder
+ * `phpxe-keys/` with the public keys, a README and decrypt-key.php, so they can be opened without xe-deploy.
+ * Nothing here ever overwrites a key. Passphrases are never stored. Tests set $keyFile, $mounts and $gh.
+ */
+final class Keys
+{
+    public const FOLDER = 'phpxe-keys';
+    public const HEADER = 'xe-deploy encrypted key v1';
+    public const ENDORSE_HEADER = 'phpxe-desktop key endorsement v1';
+    public const SECRET = 'PHPXE_SIGNING_KEY';
+    public const VARIABLE = 'PHPXE_SIGNING_ENDORSEMENTS';
+    public const MIN_PASSPHRASE = 10;
+    /** Argon2id cost for drive copies: strong, and the numbers are in the file, so they can change later. */
+    public const OPS = SODIUM_CRYPTO_PWHASH_OPSLIMIT_MODERATE;
+    public const MEM = 128 * 1024 * 1024;
+
+    public static ?string $keyFile = null;
+    /** Tests: a /proc/mounts-like text. */
+    public static ?string $mounts = null;
+    /** Tests: where /run/media and /media are. */
+    public static string $root = '';
+    /** Tests: fn(array $argv, ?string $stdin): array{code, out} instead of running gh. */
+    public static ?\Closure $gh = null;
+
+    /** phpxe-desktop's signing key file. */
+    public static function KeyFile(): string
+    {
+        if (self::$keyFile !== null)
+            return self::$keyFile;
+        $config = getenv('XDG_CONFIG_HOME') ?: rtrim((string)getenv('HOME'), '/') . '/.config';
+        return "$config/phpxe-desktop/signing.key";
+    }
+
+    public static function PubFile(string $keyFile): string
+    {
+        return preg_replace('~\.key$~', '', $keyFile) . '.pub';
+    }
+
+    public static function ValidPublic(string $k): bool
+    {
+        return (bool)preg_match('~^[0-9a-f]{64}$~', $k);
+    }
+
+    /** The public key (hex) of a seed (hex). */
+    public static function PublicOf(string $seedHex): string
+    {
+        $seed = self::Seed($seedHex);
+        return bin2hex(sodium_crypto_sign_publickey(sodium_crypto_sign_seed_keypair($seed)));
+    }
+
+    private static function Seed(string $hex): string
+    {
+        $hex = strtolower(trim($hex));
+        if (!preg_match('~^[0-9a-f]{64}$~', $hex))
+            throw new \RuntimeException('That isn\'t a signing key (64 hex characters).');
+        return hex2bin($hex);
+    }
+
+    /** The main key: ['file', 'exists', 'public', 'endorsements' (lines), 'problem']. */
+    public static function Main(): array
+    {
+        $file = self::KeyFile();
+        $out = ['file' => $file, 'exists' => is_file($file), 'public' => null, 'endorsements' => [], 'problem' => null];
+        if (!$out['exists'])
+            return $out;
+        $text = @file_get_contents($file);
+        try
+        {
+            $out['public'] = self::PublicOf((string)$text);
+        }
+        catch (\RuntimeException $e)
+        {
+            $out['problem'] = $text === false ? 'It can\'t be read.' : $e->getMessage();
+        }
+        $out['endorsements'] = self::Endorsements($file, (string)$out['public']);
+        return $out;
+    }
+
+    /** The endorsement lines beside a key file that really vouch for $public. */
+    public static function Endorsements(string $keyFile, string $public): array
+    {
+        $lines = [];
+        foreach (preg_split('~\R~', (string)@file_get_contents("$keyFile.endorsements")) as $l)
+            if (($l = trim($l)) !== '' && self::CheckEndorsement($l, $public) !== null)
+                $lines[] = $l;
+        return array_values(array_unique($lines));
+    }
+
+    /** The key that vouches for $public in an `endorsed-by <key> <sig>` line, or null. */
+    public static function CheckEndorsement(string $line, string $public): ?string
+    {
+        if (!preg_match('~^endorsed-by ([0-9a-f]{64}) ([0-9a-f]{128})$~', trim($line), $m) || !self::ValidPublic($public))
+            return null;
+        return sodium_crypto_sign_verify_detached(hex2bin($m[2]), self::ENDORSE_HEADER . "\n$public\n", hex2bin($m[1])) ? $m[1] : null;
+    }
+
+    /** A new main key (refused when there is one: a replaced key can't sign updates people's installs accept). */
+    public static function MakeMain(): array
+    {
+        $file = self::KeyFile();
+        if (file_exists($file))
+            throw new \RuntimeException("There's a signing key already ($file). To replace a lost or leaked one, use \"Replace the main key\": your backup vouches for the new one.");
+        self::WriteNew($file, bin2hex(random_bytes(32)));
+        return self::Main();
+    }
+
+    /** Writes a key file (0600, never over one) and its .pub. */
+    private static function WriteNew(string $file, string $seedHex): void
+    {
+        @mkdir(dirname($file), 0700, true);
+        $old = umask(0077);
+        $f = @fopen($file, 'x');
+        umask($old);
+        if ($f === false)
+            throw new \RuntimeException("Couldn't create $file" . (file_exists($file) ? ': there is one already.' : '.'));
+        fwrite($f, "$seedHex\n");
+        fclose($f);
+        chmod($file, 0600);
+        file_put_contents(self::PubFile($file), self::PublicOf($seedHex) . "\n");
+    }
+
+    // region drives
+
+    /**
+     * Removable drives and other mounted media: mount points under /run/media/<user>, /media/<user> and /media.
+     * Each: ['path', 'name', 'writable', 'main' => public|null, 'backup' => public|null] (what phpxe-keys/ holds).
+     */
+    public static function Drives(): array
+    {
+        $text = self::$mounts ?? (string)@file_get_contents('/proc/mounts');
+        $out = [];
+        foreach (preg_split('~\R~', $text) as $line)
+        {
+            $parts = preg_split('~\s+~', trim($line));
+            if (count($parts) < 2)
+                continue;
+            $path = preg_replace_callback('~\\\\([0-7]{3})~', fn($m) => chr(octdec($m[1])), $parts[1]);
+            $rel = str_starts_with($path, self::$root . '/') ? substr($path, strlen(self::$root)) : '';
+            if (!preg_match('~^/(run/media/[^/]+|media/[^/]+|media)/[^/]+$~', $rel) || isset($out[$path]) || !is_dir($path))
+                continue;
+            $out[$path] = self::Place($path);
+        }
+        return array_values($out);
+    }
+
+    /** What a folder (a drive, or one picked) holds: ['path', 'name', 'writable', 'main', 'backup']. */
+    public static function Place(string $path): array
+    {
+        $dir = rtrim($path, '/') . '/' . self::FOLDER;
+        $pub = function (string $name) use ($dir) {
+            $k = trim((string)@file_get_contents("$dir/$name.pub"));
+            return is_file("$dir/$name.key.enc") && self::ValidPublic($k) ? $k : null;
+        };
+        return ['path' => $path, 'name' => basename($path), 'writable' => is_writable($path), 'main' => $pub('signing'), 'backup' => $pub('backup'),
+            'plain' => self::PlainKeys($path)];
+    }
+
+    /** Unencrypted key files at the top of a folder (as `phpxe-desktop key new <drive>/backup.key` makes): name => public. */
+    public static function PlainKeys(string $path): array
+    {
+        $out = [];
+        foreach (@scandir($path) ?: [] as $f)
+            if (str_ends_with($f, '.key') && is_file("$path/$f") && filesize("$path/$f") < 200)
+                try
+                {
+                    $out[$f] = self::PublicOf((string)file_get_contents("$path/$f"));
+                }
+                catch (\RuntimeException)
+                {
+                }
+        return $out;
+    }
+
+    /**
+     * An unencrypted backup key on a drive (<path>/<file>, made before xe-deploy) becomes phpxe-keys/backup.key.enc:
+     * encrypted, opened again to check, and only then the plain file (and its .pub) is removed. Returns its public key.
+     */
+    public static function EncryptPlain(string $path, string $file, string $passphrase): array
+    {
+        self::CheckPassphrase($passphrase);
+        $base = self::Target($path);
+        if (!preg_match('~^[^/]+\.key$~', $file) || !isset(self::PlainKeys($base)[$file]))
+            throw new \RuntimeException("There's no key file $file there.");
+        $seed = trim((string)file_get_contents("$base/$file"));
+        $public = self::PublicOf($seed);
+        if ($public === self::Main()['public'])
+            throw new \RuntimeException("$file is your main key, not a backup: use \"Save the main key\" for it.");
+        $dir = self::Folder($base);
+        if (is_file("$dir/backup.key.enc") && trim((string)@file_get_contents("$dir/backup.pub")) !== $public)
+            throw new \RuntimeException("$dir holds another backup key already.");
+        $enc = self::Encrypt($seed, $passphrase);
+        if (self::Decrypt($enc, $passphrase) !== $seed)
+            throw new \RuntimeException('The encrypted copy didn\'t open again: nothing was changed.');
+        self::Put("$dir/backup.key.enc", $enc, true);
+        self::Put("$dir/backup.pub", "$public\n", true);
+        self::Notes($dir);
+        if (self::Decrypt((string)file_get_contents("$dir/backup.key.enc"), $passphrase) === $seed)
+        {
+            @unlink("$base/$file");
+            $pub = preg_replace('~\.key$~', '.pub', "$base/$file");
+            if (trim((string)@file_get_contents($pub)) === $public)
+                @unlink($pub);
+        }
+        sodium_memzero($seed);
+        return ['place' => self::Place($base), 'public' => $public];
+    }
+
+    /** A folder people chose for keys: an existing, writable directory, given as a full path. */
+    private static function Target(string $path): string
+    {
+        $path = rtrim(trim($path), '/');
+        if ($path === '' || $path[0] !== '/' || str_contains($path, "\0") || !is_dir($path))
+            throw new \RuntimeException('Pick a drive or a folder that exists.');
+        if (!is_writable($path))
+            throw new \RuntimeException("$path can't be written: is the drive read-only, or not yours?");
+        $real = realpath($path);
+        if ($real === false)
+            throw new \RuntimeException('Pick a drive or a folder that exists.');
+        return $real;
+    }
+
+    // endregion
+
+    // region encryption
+
+    public static function Encrypt(string $seedHex, string $passphrase): string
+    {
+        self::CheckPassphrase($passphrase);
+        $salt = random_bytes(SODIUM_CRYPTO_PWHASH_SALTBYTES);
+        $nonce = random_bytes(SODIUM_CRYPTO_SECRETBOX_NONCEBYTES);
+        $key = sodium_crypto_pwhash(SODIUM_CRYPTO_SECRETBOX_KEYBYTES, $passphrase, $salt, self::OPS, self::MEM, SODIUM_CRYPTO_PWHASH_ALG_ARGON2ID13);
+        $data = sodium_crypto_secretbox(strtolower(trim($seedHex)), $nonce, $key);
+        sodium_memzero($key);
+        return self::HEADER . "\npublic " . self::PublicOf($seedHex) . "\nkdf argon2id13 " . self::OPS . ' ' . self::MEM
+            . "\nsalt " . bin2hex($salt) . "\nnonce " . bin2hex($nonce) . "\ndata " . bin2hex($data) . "\n";
+    }
+
+    /** The seed (hex) in an encrypted key file. Throws on a wrong passphrase or a damaged file. */
+    public static function Decrypt(string $text, string $passphrase): string
+    {
+        $f = [];
+        foreach (preg_split('~\R~', trim($text)) as $i => $l)
+        {
+            if ($i === 0 && $l !== self::HEADER)
+                throw new \RuntimeException('That isn\'t an encrypted key file from xe-deploy.');
+            if (preg_match('~^(\w+) (.+)$~', $l, $m))
+                $f[$m[1]] = $m[2];
+        }
+        if (!preg_match('~^argon2id13 (\d+) (\d+)$~', $f['kdf'] ?? '', $kdf) || !preg_match('~^[0-9a-f]+$~', ($f['salt'] ?? '') . ($f['nonce'] ?? '') . ($f['data'] ?? 'x'))
+            || (int)$kdf[2] > 1024 * 1024 * 1024)
+            throw new \RuntimeException('The encrypted key file is damaged.');
+        $key = sodium_crypto_pwhash(SODIUM_CRYPTO_SECRETBOX_KEYBYTES, $passphrase, hex2bin($f['salt']), (int)$kdf[1], (int)$kdf[2], SODIUM_CRYPTO_PWHASH_ALG_ARGON2ID13);
+        $seed = sodium_crypto_secretbox_open(hex2bin($f['data']), hex2bin($f['nonce']), $key);
+        sodium_memzero($key);
+        if ($seed === false)
+            throw new \RuntimeException('That passphrase doesn\'t open it.');
+        if (self::PublicOf($seed) !== ($f['public'] ?? ''))
+            throw new \RuntimeException('The key inside isn\'t the one the file names: it\'s damaged.');
+        return $seed;
+    }
+
+    public static function CheckPassphrase(string $p): void
+    {
+        if (mb_strlen($p) < self::MIN_PASSPHRASE)
+            throw new \RuntimeException('Use a passphrase of at least ' . self::MIN_PASSPHRASE . ' characters (a few words is good). Without it the key can\'t be opened, so keep it somewhere safe too.');
+    }
+
+    // endregion
+
+    // region keeping keys on drives
+
+    /** An encrypted copy of the main key in <path>/phpxe-keys (signing.key.enc + signing.pub). */
+    public static function SaveMain(string $path, string $passphrase): array
+    {
+        $main = self::Main();
+        if (!$main['exists'] || $main['public'] === null)
+            throw new \RuntimeException('There\'s no main key to save: make one first.');
+        $dir = self::Folder(self::Target($path));
+        $existing = trim((string)@file_get_contents("$dir/signing.pub"));
+        if (is_file("$dir/signing.key.enc") && $existing !== $main['public'])
+            throw new \RuntimeException("$dir holds another main key ($existing): keep it, or save to another drive.");
+        self::Put("$dir/signing.key.enc", self::Encrypt(trim((string)file_get_contents($main['file'])), $passphrase), true);
+        self::Put("$dir/signing.pub", $main['public'] . "\n", true);
+        if ($main['endorsements'])
+            self::Put("$dir/signing.key.endorsements", implode("\n", $main['endorsements']) . "\n", true);
+        self::Notes($dir);
+        return self::Place(dirname($dir));
+    }
+
+    /**
+     * A new backup key made straight onto a drive (encrypted; it's never written to this computer). Returns the
+     * place and the backup's public key, which goes in every listing beside the main key.
+     */
+    public static function MakeBackup(string $path, string $passphrase): array
+    {
+        self::CheckPassphrase($passphrase);
+        $dir = self::Folder(self::Target($path));
+        if (file_exists("$dir/backup.key.enc"))
+            throw new \RuntimeException("$dir holds a backup key already: copy that one to other drives instead of making another.");
+        $seed = bin2hex(random_bytes(32));
+        self::Put("$dir/backup.key.enc", self::Encrypt($seed, $passphrase));
+        self::Put("$dir/backup.pub", self::PublicOf($seed) . "\n");
+        $public = self::PublicOf($seed);
+        sodium_memzero($seed);
+        self::Notes($dir);
+        return ['place' => self::Place(dirname($dir)), 'public' => $public];
+    }
+
+    /** Copies the encrypted keys of one place to another (a second drive): files as they are, nothing decrypted. */
+    public static function Copy(string $from, string $to): array
+    {
+        $src = self::Target($from) . '/' . self::FOLDER;
+        $dir = self::Folder(self::Target($to));
+        if ($src === $dir)
+            throw new \RuntimeException('That\'s the same place.');
+        $copied = 0;
+        foreach (['signing', 'backup'] as $name)
+        {
+            if (!is_file("$src/$name.key.enc"))
+                continue;
+            $pub = trim((string)file_get_contents("$src/$name.pub"));
+            if (is_file("$dir/$name.key.enc") && trim((string)@file_get_contents("$dir/$name.pub")) !== $pub)
+                throw new \RuntimeException("$dir holds another $name key: nothing was copied over it.");
+            foreach (["$name.key.enc", "$name.pub", "$name.key.endorsements"] as $f)
+                if (is_file("$src/$f"))
+                    self::Put("$dir/$f", (string)file_get_contents("$src/$f"), true);
+            $copied++;
+        }
+        if (!$copied)
+            throw new \RuntimeException('There are no keys in ' . dirname($src) . '.');
+        self::Notes($dir);
+        return self::Place(dirname($dir));
+    }
+
+    /** Puts the main key back from a drive (a new computer, a lost disk). Never over an existing key. */
+    public static function Restore(string $path, string $passphrase): array
+    {
+        $dir = self::Target($path) . '/' . self::FOLDER;
+        $text = @file_get_contents("$dir/signing.key.enc");
+        if ($text === false)
+            throw new \RuntimeException("There's no main key in $dir.");
+        $seed = self::Decrypt($text, $passphrase);
+        self::WriteNew(self::KeyFile(), $seed);
+        if (is_file("$dir/signing.key.endorsements"))
+            file_put_contents(self::KeyFile() . '.endorsements', (string)file_get_contents("$dir/signing.key.endorsements"));
+        return self::Main();
+    }
+
+    /**
+     * Replaces a lost or leaked main key: opens the backup from the drive (in memory), moves the old key file aside,
+     * makes a new main key and has the backup vouch for it (signing.key.endorsements). Afterwards: the secret and the
+     * variable on GitHub, and the listings' keys = [new main, backup].
+     */
+    public static function Replace(string $path, string $passphrase): array
+    {
+        $dir = self::Target($path) . '/' . self::FOLDER;
+        $text = @file_get_contents("$dir/backup.key.enc");
+        if ($text === false)
+            throw new \RuntimeException("There's no backup key in $dir.");
+        $backup = self::Decrypt($text, $passphrase); // first: nothing changes if it won't open
+        $file = self::KeyFile();
+        $old = null;
+        if (file_exists($file))
+        {
+            $old = "$file.replaced-" . gmdate('Ymd-His');
+            foreach (['', '.endorsements'] as $ext)
+                if (file_exists("$file$ext"))
+                    rename("$file$ext", "$old$ext");
+            if (file_exists(self::PubFile($file)))
+                rename(self::PubFile($file), "$old.pub");
+        }
+        $seed = bin2hex(random_bytes(32));
+        self::WriteNew($file, $seed);
+        $line = self::Endorse($backup, self::PublicOf($seed));
+        sodium_memzero($backup);
+        sodium_memzero($seed);
+        file_put_contents("$file.endorsements", "$line\n");
+        return self::Main() + ['old' => $old];
+    }
+
+    /** The `endorsed-by …` line: the key $bySeed vouches for $public. */
+    public static function Endorse(string $bySeed, string $public): string
+    {
+        if (!self::ValidPublic($public))
+            throw new \RuntimeException('That isn\'t a public key.');
+        $by = self::PublicOf($bySeed);
+        if ($by === $public)
+            throw new \RuntimeException('A key can\'t vouch for itself.');
+        $secret = sodium_crypto_sign_secretkey(sodium_crypto_sign_seed_keypair(self::Seed($bySeed)));
+        $sig = sodium_crypto_sign_detached(self::ENDORSE_HEADER . "\n$public\n", $secret);
+        sodium_memzero($secret);
+        return "endorsed-by $by " . bin2hex($sig);
+    }
+
+    private static function Folder(string $base): string
+    {
+        $dir = "$base/" . self::FOLDER;
+        if (!is_dir($dir) && !@mkdir($dir, 0700))
+            throw new \RuntimeException("Couldn't make $dir.");
+        return $dir;
+    }
+
+    /** Writes a file by a temporary name, then renames it (a pulled drive leaves no half key). */
+    private static function Put(string $file, string $content, bool $replace = false): void
+    {
+        if (!$replace && file_exists($file))
+            throw new \RuntimeException("$file exists already.");
+        $tmp = "$file.tmp-" . bin2hex(random_bytes(4));
+        if (@file_put_contents($tmp, $content) !== strlen($content) || !@rename($tmp, $file))
+        {
+            @unlink($tmp);
+            throw new \RuntimeException("Couldn't write $file: is the drive full or read-only?");
+        }
+        @chmod($file, 0600);
+    }
+
+    /** README.txt + decrypt-key.php: how to open the keys without xe-deploy. */
+    private static function Notes(string $dir): void
+    {
+        $readme = <<<TXT
+            phpxe-desktop signing keys, encrypted by xe-deploy
+            ===================================================
+
+            signing.key.enc   the MAIN key (CI signs releases with it: the GitHub secret PHPXE_SIGNING_KEY)
+            backup.key.enc    the BACKUP key: if the main key is ever lost or leaked, it vouches for a new one
+            *.pub             their public keys (not secret: they're in the app listings)
+            signing.key.endorsements   the backup's word for the main key, when it was replaced (not secret)
+
+            Each .enc is locked with a passphrase (Argon2id + XSalsa20-Poly1305). Without it, nobody can use them,
+            and neither can you: keep the passphrase somewhere safe too (a password manager, on paper).
+
+            With xe-deploy: Keys → "Put the main key back" / "Replace the main key".
+            Without it (PHP with sodium):
+
+                php decrypt-key.php signing.key.enc > ~/.config/phpxe-desktop/signing.key
+                chmod 600 ~/.config/phpxe-desktop/signing.key
+
+            Keep two drives with the same folder, in different places. Never put the backup key on a computer
+            that's online for longer than it takes to use it.
+
+            TXT;
+        $php = <<<'PHP'
+            <?php
+            // Opens an xe-deploy encrypted key: php decrypt-key.php <file.key.enc>  (asks for the passphrase)
+            // Prints the key (64 hex characters): phpxe-desktop's key file format.
+            $text = @file_get_contents($argv[1] ?? '') or exit("Usage: php decrypt-key.php <file.key.enc>\n");
+            $f = [];
+            foreach (preg_split('~\R~', trim($text)) as $l)
+                if (preg_match('~^(\w+) (.+)$~', $l, $m))
+                    $f[$m[1]] = $m[2];
+            [, $ops, $mem] = explode(' ', $f['kdf']);
+            fwrite(STDERR, 'Passphrase: ');
+            system('stty -echo 2>/dev/null');
+            $pass = rtrim((string)fgets(STDIN), "\r\n");
+            system('stty echo 2>/dev/null');
+            fwrite(STDERR, "\n");
+            $key = sodium_crypto_pwhash(32, $pass, hex2bin($f['salt']), (int)$ops, (int)$mem, SODIUM_CRYPTO_PWHASH_ALG_ARGON2ID13);
+            $seed = sodium_crypto_secretbox_open(hex2bin($f['data']), hex2bin($f['nonce']), $key);
+            if ($seed === false) {
+                fwrite(STDERR, "That passphrase doesn't open it.\n");
+                exit(1);
+            }
+            echo $seed, "\n";
+
+            PHP;
+        self::Put("$dir/README.txt", $readme, true);
+        self::Put("$dir/decrypt-key.php", $php, true);
+    }
+
+    // endregion
+
+    // region GitHub
+
+    /**
+     * The main key as the repository secret PHPXE_SIGNING_KEY (`gh secret set`, the key on its stdin, never in an
+     * argument), and its endorsements as the variable PHPXE_SIGNING_ENDORSEMENTS when there are any.
+     */
+    public static function ToGitHub(string $repo): array
+    {
+        if (!GitHub::ValidRepo($repo))
+            throw new \RuntimeException('That isn\'t a GitHub repository.');
+        $main = self::Main();
+        if ($main['public'] === null)
+            throw new \RuntimeException('There\'s no main key: make one first.');
+        $r = self::Gh(['gh', 'secret', 'set', self::SECRET, '--repo', $repo], trim((string)file_get_contents($main['file'])));
+        if ($r['code'] !== 0)
+            throw new \RuntimeException('gh secret set: ' . self::Short($r['out']));
+        $variable = false;
+        if ($main['endorsements'])
+        {
+            $r = self::Gh(['gh', 'variable', 'set', self::VARIABLE, '--repo', $repo, '--body', implode("\n", $main['endorsements'])], null);
+            if ($r['code'] !== 0)
+                throw new \RuntimeException('The secret is set, but gh variable set said: ' . self::Short($r['out']));
+            $variable = true;
+        }
+        GitHub::Forget($repo);
+        return ['secret' => true, 'variable' => $variable];
+    }
+
+    private static function Gh(array $argv, ?string $stdin): array
+    {
+        if (self::$gh)
+            return (self::$gh)($argv, $stdin);
+        if (!GitHub::SignedIn())
+            return ['code' => 1, 'out' => 'gh isn\'t signed in: run gh auth login (or copy the key and add the secret on GitHub yourself).'];
+        return Proc::Run($argv, null, 60, ['GH_PROMPT_DISABLED' => '1'], $stdin);
+    }
+
+    private static function Short(string $s): string
+    {
+        return mb_substr(trim($s), 0, 300);
+    }
+
+    // endregion
+}

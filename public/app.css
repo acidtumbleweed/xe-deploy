@@ -138,3 +138,8 @@ details > summary { cursor: pointer; color: var(--muted); margin: 6px 0; }
   .side { width: auto; max-height: 40vh; border-right: 0; border-bottom: 1px solid var(--line); }
   .cols { grid-template-columns: 1fr; }
 }
+
+/* Signing keys */
+.keys-json { background: var(--raise); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin: 8px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.drives li { align-items: flex-start; }
+.drives .actions { justify-content: flex-end; }

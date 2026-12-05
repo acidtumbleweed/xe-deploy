@@ -50,6 +50,31 @@ If something fails before the push, nothing reached GitHub: **Undo it here** del
 commit (and only that commit). If the push itself failed (offline, signed out), **Push again**. A tag that's on GitHub
 is never taken back: release the next version instead.
 
+## Signing keys
+
+**🔑 Signing keys** (in the sidebar) looks after the keys releases are signed with (phpxe-desktop's README "Signing"
+and "A backup key"):
+
+- **The main key** (`~/.config/phpxe-desktop/signing.key`): make it once, then **Save the main key** to a drive.
+- **The backup key**: **Make the backup key here** creates it straight on a drive. It's never kept on this computer.
+  Its job is to vouch for a new main key if the main one is lost or leaked: **Replace the main key…** opens the backup
+  from the drive, moves the old key aside, makes a new one and writes the backup's word for it. A plain `backup.key`
+  made earlier with `phpxe-desktop key new` shows up with **Encrypt backup.key**: it's encrypted, checked, and then the
+  plain file is deleted.
+- **Drives**: USB drives show up by themselves (**Use another folder…** for anything else). Copies go in a
+  `phpxe-keys/` folder, always encrypted with a passphrase you choose (Argon2id + XSalsa20-Poly1305; the passphrase is
+  never stored). Next to them go the public keys, a README and `decrypt-key.php`, to open them without xe-deploy.
+  **Copy to…** puts the same encrypted files on a second drive. **Put the main key back** restores it on a new
+  computer.
+- **GitHub**: every project whose release workflow reads `PHPXE_SIGNING_KEY` is listed, showing whether the secret is
+  set. **Set the secret** runs `gh secret set` (the key goes to gh on its input, never on a command line). After a
+  replacement it also sets the variable `PHPXE_SIGNING_ENDORSEMENTS`. Without gh, **Copy the main key** puts it on the
+  clipboard so you can paste it into GitHub's form.
+- **For your listings**: the `"keys": [main, backup]` line for xe-market listings.
+
+A release whose workflow can't see `PHPXE_SIGNING_KEY`, or whose `build.protect` isn't `pack`, is refused by the
+checks: xe-market's default list installs only signed, packed apps.
+
 ## How it finds the version
 
 | File | What it changes |

@@ -9,7 +9,9 @@
  *   GET  /api/project?path=         one project, with its recent commits
  *   GET  /api/github?path=[&fresh=1][&tag=]   its GitHub releases and Actions runs
  *   GET  /api/jobs?path=, /api/jobs/{id}?from=, /api/release/state?id=
+ *   GET  /api/keys                  the signing keys: main, backup, drives, which repositories need the secret
  *   POST /api/projects/add|remove, /api/fetch, /api/plan, /api/release, /api/release/undo|push|notes, /api/jobs/stop
+ *   POST /api/keys/main|place|save|backup|encrypt|copy|restore|replace|github|secret   (see src/Keys.php)
  *
  * POSTs need header X-Xe-Deploy: 1 and a local Host. Paths must be on the project list. It runs the same in
  * phpxe-desktop and in a browser (PHP_CLI_SERVER_WORKERS=4 php -S 127.0.0.1:8180 -t public).
@@ -21,7 +23,9 @@ use Phpxe\Desktop\Desktop;
 use XeDeploy\Git;
 use XeDeploy\GitHub;
 use XeDeploy\Jobs;
+use XeDeploy\Keys;
 use XeDeploy\Projects;
+use XeDeploy\Recipe;
 use XeDeploy\Release;
 use XeDeploy\Settings;
 
@@ -145,6 +149,41 @@ if ($method === 'POST')
                 if ($added)
                     $settings->SetIn('notesAdded', "{$job['repo']}@{$job['tag']}", true);
                 json_out(['ok' => true, 'added' => $added]);
+            case '/api/keys/main':
+                json_out(['ok' => true, 'main' => Keys::MakeMain()]);
+            case '/api/keys/place':
+                $p = str_in($b, 'path');
+                if ($p === '' || $p[0] !== '/' || !is_dir($p))
+                    json_out(['error' => 'Pick a folder that exists.'], 422);
+                json_out(['ok' => true, 'place' => Keys::Place($p)]);
+            case '/api/keys/save':
+                json_out(['ok' => true, 'place' => Keys::SaveMain(str_in($b, 'path'), (string)($b['passphrase'] ?? ''))]);
+            case '/api/keys/backup':
+                $r = Keys::MakeBackup(str_in($b, 'path'), (string)($b['passphrase'] ?? ''));
+                $settings->Set('backupKey', $r['public']);
+                json_out(['ok' => true] + $r);
+            case '/api/keys/encrypt':
+                $r = Keys::EncryptPlain(str_in($b, 'path'), str_in($b, 'file'), (string)($b['passphrase'] ?? ''));
+                $settings->Set('backupKey', $r['public']);
+                json_out(['ok' => true] + $r);
+            case '/api/keys/copy':
+                json_out(['ok' => true, 'place' => Keys::Copy(str_in($b, 'from'), str_in($b, 'to'))]);
+            case '/api/keys/restore':
+                json_out(['ok' => true, 'main' => Keys::Restore(str_in($b, 'path'), (string)($b['passphrase'] ?? ''))]);
+            case '/api/keys/replace':
+                json_out(['ok' => true, 'main' => Keys::Replace(str_in($b, 'path'), (string)($b['passphrase'] ?? ''))]);
+            case '/api/keys/github':
+                $repo = str_in($b, 'repo');
+                $repos = array_column(key_projects($projects), 'repo');
+                if (!in_array($repo, $repos, true))
+                    json_out(['error' => 'That repository isn\'t one of your projects\'.'], 422);
+                json_out(['ok' => true] + Keys::ToGitHub($repo));
+            case '/api/keys/secret':
+                // Only when asked, to copy it: for adding the secret on GitHub by hand.
+                $main = Keys::Main();
+                if ($main['public'] === null)
+                    json_out(['error' => 'There\'s no main key.'], 422);
+                json_out(['key' => trim((string)file_get_contents($main['file'])), 'endorsements' => implode("\n", $main['endorsements'])]);
             case '/api/jobs/stop':
                 $job = release_job($jobs, $projects, str_in($b, 'id'));
                 json_out(['ok' => $jobs->Stop($job['id'])]);
@@ -156,6 +195,42 @@ if ($method === 'POST')
     {
         json_out(['error' => $e->getMessage()], 422);
     }
+}
+
+/** The projects released by a GitHub workflow that reads PHPXE_SIGNING_KEY: name, path, repo, secret (set? null = can't tell). */
+function key_projects(Projects $projects, bool $ask = false): array
+{
+    $out = [];
+    foreach ($projects->List() as $p)
+    {
+        if (!$p['exists'] || !$p['git'])
+            continue;
+        $wf = Recipe::Workflow($p['path']);
+        $repo = Git::Status($p['path'])['github'] ?? null;
+        if ($wf === null || $repo === null || !in_array(Keys::SECRET, array_column($wf['secrets'], 'name'), true))
+            continue;
+        $secrets = $ask ? GitHub::Secrets($repo) : null;
+        $vars = $ask ? GitHub::Variables($repo) : null;
+        $out[] = ['name' => $p['name'], 'path' => $p['path'], 'repo' => $repo,
+            'secret' => $secrets === null ? null : in_array(Keys::SECRET, $secrets, true),
+            'variable' => $vars === null ? null : ($vars[Keys::VARIABLE] ?? null),
+            'readsVariable' => in_array(Keys::VARIABLE, $wf['vars'] ?? [], true)];
+    }
+    return $out;
+}
+
+if ($path === '/api/keys')
+{
+    $main = Keys::Main();
+    $backup = $settings->Get('backupKey');
+    json_out([
+        'main' => $main,
+        'backup' => is_string($backup) && Keys::ValidPublic($backup) ? $backup : null,
+        'drives' => Keys::Drives(),
+        'projects' => key_projects($projects, true),
+        'gh' => GitHub::SignedIn() ? GitHub::User() : null,
+        'minPassphrase' => Keys::MIN_PASSPHRASE,
+    ]);
 }
 
 if ($path === '/api/projects')

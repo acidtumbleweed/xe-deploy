@@ -5,7 +5,7 @@
 
 require __DIR__ . '/../vendor/autoload.php';
 
-use XeDeploy\{GitHub, Git, Jobs, Projects, Recipe, Release, Settings, Version};
+use XeDeploy\{GitHub, Git, Jobs, Keys, Projects, Recipe, Release, Settings, Version};
 
 $tmp = sys_get_temp_dir() . '/xe-deploy-tests-' . getmypid();
 @mkdir($tmp, 0700, true);
@@ -368,6 +368,107 @@ test('release notes leave out release commits and merges', function () {
     same("- One\n- Two", Release::DraftNotes([
         ['subject' => 'Two'], ['subject' => 'Merge branch x'], ['subject' => 'Release v0.1.0'], ['subject' => 'One'],
     ]));
+});
+
+test('keys: a main key, encrypted copies on drives, a backup that never touches this computer, GitHub', function () use ($tmp) {
+    Keys::$keyFile = "$tmp/keys/config/phpxe-desktop/signing.key";
+    $drive = "$tmp/keys/media/me/STICK ONE";
+    $drive2 = "$tmp/keys/media/me/stick2";
+    @mkdir($drive, 0700, true);
+    @mkdir($drive2, 0700, true);
+    Keys::$root = "$tmp/keys";
+    Keys::$mounts = "/dev/sda1 /proc/x vfat rw 0 0\n/dev/sdb1 " . str_replace(' ', '\\040', $drive) . " vfat rw 0 0\n";
+    $pass = 'correct horse battery';
+
+    same(false, Keys::Main()['exists']);
+    $m = Keys::MakeMain();
+    ok(Keys::ValidPublic($m['public']), 'a public key');
+    same(sprintf('%o', 0600), sprintf('%o', fileperms(Keys::$keyFile) & 0777), 'the key file is private');
+    same($m['public'] . "\n", file_get_contents(dirname(Keys::$keyFile) . '/signing.pub'));
+    try { Keys::MakeMain(); ok(false, 'a second key'); } catch (\RuntimeException $e) { ok(str_contains($e->getMessage(), 'already'), 'never over a key'); }
+
+    // Drives: from the mount table (an escaped space in the name).
+    $drives = Keys::Drives();
+    same([$drive], array_column($drives, 'path'), 'mount points under media only');
+
+    try { Keys::SaveMain($drive, 'short'); ok(false, 'a short passphrase'); } catch (\RuntimeException $e) { ok(str_contains($e->getMessage(), 'at least'), 'too short'); }
+    $place = Keys::SaveMain($drive, $pass);
+    same($m['public'], $place['main']);
+    $enc = file_get_contents("$drive/phpxe-keys/signing.key.enc");
+    ok(!str_contains($enc, trim(file_get_contents(Keys::$keyFile))), 'the copy is encrypted');
+    same(trim(file_get_contents(Keys::$keyFile)), Keys::Decrypt($enc, $pass));
+    try { Keys::Decrypt($enc, 'the wrong passphrase'); ok(false, 'a wrong passphrase'); } catch (\RuntimeException $e) { ok(str_contains($e->getMessage(), 'doesn\'t open'), 'wrong passphrase'); }
+    ok(is_file("$drive/phpxe-keys/README.txt") && is_file("$drive/phpxe-keys/decrypt-key.php"), 'a README and the decrypt script');
+
+    // decrypt-key.php opens it without xe-deploy.
+    $out = [];
+    exec('printf %s ' . escapeshellarg("$pass\n") . ' | ' . escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg("$drive/phpxe-keys/decrypt-key.php") . ' ' . escapeshellarg("$drive/phpxe-keys/signing.key.enc") . ' 2>/dev/null', $out, $code);
+    same(0, $code, 'decrypt-key.php');
+    same(trim(file_get_contents(Keys::$keyFile)), trim(implode("\n", $out)));
+
+    // The backup: made on the drive only.
+    $b = Keys::MakeBackup($drive, $pass);
+    same($b['public'], $b['place']['backup']);
+    same([], glob(dirname(Keys::$keyFile) . '/backup*'), 'nothing of the backup on this computer');
+    try { Keys::MakeBackup($drive, $pass); ok(false, 'a second backup'); } catch (\RuntimeException $e) { ok(str_contains($e->getMessage(), 'already'), 'one backup per drive'); }
+    $p2 = Keys::Copy($drive, $drive2);
+    same([$m['public'], $b['public']], [$p2['main'], $p2['backup']], 'copied as they are');
+    same($enc, file_get_contents("$drive2/phpxe-keys/signing.key.enc"));
+
+    // A backup made before xe-deploy (phpxe-desktop key new <drive>/backup.key): encrypted, then the plain file goes.
+    $drive3 = "$tmp/keys/old-stick";
+    @mkdir($drive3);
+    $oldSeed = bin2hex(random_bytes(32));
+    file_put_contents("$drive3/backup.key", "$oldSeed\n");
+    file_put_contents("$drive3/backup.pub", Keys::PublicOf($oldSeed) . "\n");
+    same(['backup.key' => Keys::PublicOf($oldSeed)], Keys::Place($drive3)['plain']);
+    $e = Keys::EncryptPlain($drive3, 'backup.key', $pass);
+    same(Keys::PublicOf($oldSeed), $e['place']['backup']);
+    same([], $e['place']['plain']);
+    ok(!file_exists("$drive3/backup.key") && !file_exists("$drive3/backup.pub"), 'the plain files are gone');
+    same($oldSeed, Keys::Decrypt(file_get_contents("$drive3/phpxe-keys/backup.key.enc"), $pass));
+    try { Keys::EncryptPlain($drive3, '../x.key', $pass); ok(false, 'a path'); } catch (\RuntimeException) {}
+
+    // A lost computer: the key comes back from the second drive.
+    rename(Keys::$keyFile, Keys::$keyFile . '.gone');
+    same($m['public'], Keys::Restore($drive2, $pass)['public']);
+    try { Keys::Restore($drive2, $pass); ok(false, 'restore over a key'); } catch (\RuntimeException $e) { ok(str_contains($e->getMessage(), 'Couldn\'t create'), 'never over a key'); }
+
+    // A leaked key: the backup vouches for a new one.
+    try { Keys::Replace($drive, 'the wrong passphrase'); ok(false, 'replace with a wrong passphrase'); } catch (\RuntimeException $e) { same($m['public'], Keys::Main()['public'], 'nothing changed'); }
+    $new = Keys::Replace($drive, $pass);
+    ok($new['public'] !== $m['public'], 'a new key');
+    ok(is_file($new['old']), 'the old key is moved aside');
+    same(1, count($new['endorsements']));
+    same($b['public'], Keys::CheckEndorsement($new['endorsements'][0], $new['public']), 'the backup vouches for it');
+    same(null, Keys::CheckEndorsement($new['endorsements'][0], $m['public']), 'only for that key');
+    try { Keys::SaveMain($drive, $pass); ok(false, 'over another main key'); } catch (\RuntimeException $e) { ok(str_contains($e->getMessage(), 'another main key'), 'a drive keeps the key it has'); }
+
+    // GitHub: the key goes to gh on stdin, the endorsement as a variable.
+    $calls = [];
+    Keys::$gh = function (array $argv, ?string $in) use (&$calls) { $calls[] = [$argv, $in]; return ['code' => 0, 'out' => '']; };
+    same(['secret' => true, 'variable' => true], Keys::ToGitHub('o/app'));
+    same(['gh', 'secret', 'set', 'PHPXE_SIGNING_KEY', '--repo', 'o/app'], $calls[0][0]);
+    same(trim(file_get_contents(Keys::$keyFile)), $calls[0][1], 'on stdin');
+    ok(!in_array(trim(file_get_contents(Keys::$keyFile)), array_merge(...array_column($calls, 0)), true), 'never in an argument');
+    same($new['endorsements'][0], end($calls[1][0]));
+    try { Keys::ToGitHub('not a repo'); ok(false, 'a bad repo'); } catch (\RuntimeException) {}
+    Keys::$gh = null;
+
+    // phpxe-desktop itself accepts what xe-deploy made (when it's here).
+    $tool = getenv('PHPXE_DESKTOP') ?: trim((string)shell_exec('command -v phpxe-desktop 2>/dev/null'));
+    if ($tool !== '' && is_executable($tool))
+    {
+        file_put_contents("$tmp/keys/file", 'an app');
+        exec(escapeshellarg($tool) . ' sign ' . escapeshellarg("$tmp/keys/file") . ' --key ' . escapeshellarg(Keys::$keyFile) . ' 2>&1', $o1, $c1);
+        same(0, $c1, 'phpxe-desktop sign: ' . implode("\n", $o1));
+        ok(str_contains(file_get_contents("$tmp/keys/file.sig"), 'endorsed-by ' . $b['public']), 'the .sig carries the endorsement');
+        exec(escapeshellarg($tool) . ' verify ' . escapeshellarg("$tmp/keys/file") . ' --public ' . $b['public'] . ' 2>&1', $o2, $c2);
+        same(0, $c2, 'phpxe-desktop verify for the backup: ' . implode("\n", $o2));
+    }
+    Keys::$keyFile = null;
+    Keys::$mounts = null;
+    Keys::$root = '';
 });
 
 exec('rm -rf ' . escapeshellarg($tmp));

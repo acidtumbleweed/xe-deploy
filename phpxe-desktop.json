@@ -8,7 +8,7 @@
     "start": "/",
     "php": {
         "version": ">=8.2",
-        "extensions": ["pdo_sqlite", "json", "mbstring"],
+        "extensions": ["pdo_sqlite", "json", "mbstring", "sodium"],
         "ini": { "memory_limit": "256M", "max_execution_time": "180" },
         "workers": 6
     },

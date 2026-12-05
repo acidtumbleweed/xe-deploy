@@ -20,6 +20,15 @@ of its own: settings.json in its data folder.
   (`build.protect` pack), which PHP can't run as a script file; never `[PHP_BINARY, $file]`.
 - **GitHub** = `GitHub` (`gh api` when signed in, else the public API through `Http`; answers cached `FRESH` seconds in
   the cache folder; `$problem` says why nothing came back, e.g. the signed-out rate limit). Tests set `GitHub::$api`.
+- **Keys** = `Keys` (page 🔑 Signing keys, GET /api/keys, POST /api/keys/*): phpxe-desktop's key file format (hex seed
+  0600 + .pub + .endorsements); drive copies only encrypted (`Encrypt/Decrypt`: Argon2id + secretbox, format `HEADER`,
+  cost in the file) in `<drive>/phpxe-keys/` + README + decrypt-key.php; the backup key is made on the drive and only
+  decrypted in memory (`Replace` = endorse a new main key, `Endorse()` = phpxe-desktop's endorsement message). Never
+  over a key (`WriteNew` = fopen x, `Put` = temp + rename). Passphrases never stored. `ToGitHub` = `gh secret set` with
+  the key on stdin (never argv) + `gh variable set` for endorsements. Drives = /proc/mounts under /run/media, /media.
+  Tests: `$keyFile`, `$mounts`, `$root`, `$gh`; the test also signs/verifies with the real phpxe-desktop when present.
+- **Releases are signed and packed**: Plan() errors on a missing PHPXE_SIGNING_KEY secret and on build.protect ≠ pack;
+  bin/release.sh refuses both on GitHub Actions.
 - Opening a folder: `install.openUrl` = `/open?path={path}`, so `xe-deploy <folder>` (xe-developer's Release button)
   opens it; the page adds it with a POST (a GET never changes anything).
 - Tests (must stay green): `composer test` (tests/run.php: real git repositories with bare origins mapped from
