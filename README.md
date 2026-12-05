@@ -10,6 +10,12 @@ Follow your projects and release them without typing git commands. xe-deploy is 
 chmod +x xe-deploy-linux-x86_64 && ./xe-deploy-linux-x86_64
 ```
 
+![All your projects: what's changed since each one's last release](docs/screenshots/projects.png)
+
+| | |
+|---|---|
+| ![A project: its releases, builds and what's waiting](docs/screenshots/project.png) | ![Releasing: the version, the notes, and every check first](docs/screenshots/release.png) |
+
 It needs `git`. For private repositories, the repository's secrets and adding your notes to a release, it also uses
 GitHub's [`gh`](https://cli.github.com/) signed in (`gh auth login`).
 
