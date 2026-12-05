@@ -64,7 +64,7 @@ function project(string $name, array $extra = []): string
     @mkdir(dirname($origin), 0700, true);
     @mkdir("$root/launcher", 0700, true);
     sh(['git', 'init', '--bare', '-q', $origin], $tmp);
-    file_put_contents("$root/phpxe-desktop.json", "{\n    \"id\": \"com.example.$name\",\n    \"name\": \"$name\",\n    \"php\": { \"version\": \">=8.2\" },\n    \"version\": \"0.1.0\",\n    \"window\": { \"width\": 800 }\n}\n");
+    file_put_contents("$root/phpxe-desktop.json", "{\n    \"id\": \"com.example.$name\",\n    \"name\": \"$name\",\n    \"php\": { \"version\": \">=8.2\" },\n    \"version\": \"0.1.0\",\n    \"window\": { \"width\": 800 },\n    \"build\": { \"protect\": \"pack\" }\n}\n");
     file_put_contents("$root/launcher/Cargo.toml", "[package]\nname = \"$name-launcher\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nserde = { version = \"1\" }\n");
     file_put_contents("$root/launcher/Cargo.lock", "version = 3\n\n[[package]]\nname = \"serde\"\nversion = \"1.0.0\"\n\n[[package]]\nname = \"$name-launcher\"\nversion = \"0.1.0\"\n");
     file_put_contents("$root/composer.json", json_encode(['name' => "example/$name", 'scripts' => ['test' => 'php tests/ok.php']], JSON_PRETTY_PRINT) . "\n");
@@ -189,8 +189,14 @@ test('the plan finds what stands in the way', function () {
     ok(in_array('Optional secret not set: PHPXE_DESKTOP_TOKEN', labels($p, 'ok'), true), 'an optional one only says so');
 
     $secrets = [];
-    ok(in_array('Missing secret PHPXE_SIGNING_KEY', labels(Release::Plan($root, '0.2.0'), 'warn'), true), 'a missing signing key is a warning');
+    ok(in_array('Missing secret PHPXE_SIGNING_KEY', labels(Release::Plan($root, '0.2.0'), 'error'), true), 'a missing signing key stops it (the release would be unsigned)');
     $secrets = ['PHPXE_SIGNING_KEY'];
+    ok(in_array('The code is packed', labels($p, 'ok'), true), 'packed');
+    $m = file_get_contents("$root/phpxe-desktop.json");
+    file_put_contents("$root/phpxe-desktop.json", str_replace('"pack"', '"strip"', $m));
+    sh(['git', 'commit', '-qam', 'Strip only'], $root);
+    ok(in_array('The code isn\'t packed (build.protect "strip")', labels(Release::Plan($root, '0.2.0'), 'error'), true), 'unpacked stops it');
+    sh(['git', 'reset', '-q', '--hard', 'HEAD~1'], $root);
 
     ok(in_array("0.1.0 isn't newer than the last release", labels(Release::Plan($root, '0.1.0'), 'error'), true), 'not newer');
     ok(in_array("1.2 isn't a version number", labels(Release::Plan($root, '1.2'), 'error'), true), 'not a version');

@@ -71,6 +71,15 @@ final class Release
      * @return array{tag: string, version: string, checks: list<array{level: string, label: string, detail: string}>,
      *   ok: bool, bump: bool, files: list<string>, branch: ?string, tests: list<array>, workflow: ?array, repo: ?string}
      */
+    /** A phpxe-desktop app's build.protect (none when unset), or null when it isn't one. */
+    public static function Protect(string $root): ?string
+    {
+        if (!is_file("$root/phpxe-desktop.json"))
+            return null;
+        $m = json_decode((string)file_get_contents("$root/phpxe-desktop.json"), true);
+        return is_array($m) ? (string)($m['build']['protect'] ?? 'none') : null;
+    }
+
     public static function Plan(string $root, string $version, bool $fetch = true): array
     {
         $items = [];
@@ -142,14 +151,18 @@ final class Release
                 if ($secrets === null)
                     continue;
                 if (!in_array($s['name'], $secrets, true))
-                    $add($s['required'] ? 'warn' : 'ok', ($s['required'] ? 'Missing secret ' : 'Optional secret not set: ') . $s['name'],
-                        $s['name'] === 'PHPXE_SIGNING_KEY' ? 'The release would be unsigned, and xe-market won\'t install it.' : 'The workflow reads it.');
+                    $add($s['name'] === 'PHPXE_SIGNING_KEY' ? 'error' : ($s['required'] ? 'warn' : 'ok'), ($s['required'] ? 'Missing secret ' : 'Optional secret not set: ') . $s['name'],
+                        $s['name'] === 'PHPXE_SIGNING_KEY' ? 'The release would be unsigned, and xe-market won\'t install it: add it on the Keys page.' : 'The workflow reads it.');
                 else
                     $add('ok', "Secret {$s['name']} is set");
             }
             if ($secrets === null && $workflow['secrets'])
                 $add('warn', 'Couldn\'t see the repository\'s secrets', 'Sign in with gh (as someone who can change the repository) so xe-deploy can check ' . implode(', ', array_column($workflow['secrets'], 'name')) . '.');
         }
+        $protect = self::Protect($root);
+        if ($protect !== null && $workflow !== null)
+            $add($protect === 'pack' ? 'ok' : 'error', $protect === 'pack' ? 'The code is packed' : "The code isn't packed (build.protect \"$protect\")",
+                $protect === 'pack' ? 'One compressed phar: no PHP source is unpacked on people\'s computers.' : 'Releases carry their code packed: set "build": { "protect": "pack" } in phpxe-desktop.json (xe-market\'s default list installs nothing else).');
         if (!GitHub::SignedIn())
             $add('warn', 'gh isn\'t signed in', 'Releases still work (git pushes with your own login), but xe-deploy can\'t see private repositories\' builds or add your notes to the release.');
 

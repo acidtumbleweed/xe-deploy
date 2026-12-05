@@ -6,7 +6,8 @@
 #
 # Environment: PHPXE_DESKTOP = the phpxe-desktop program (default: the one on PATH); RUNTIME = a runtime already in
 # phpxe-desktop's store to bundle instead of downloading one; PHP_MINOR = the PHP to download (default 8.3);
-# PHPXE_SIGNING_KEY = your signing key (the hex in ~/.config/phpxe-desktop/signing.key): the file gets a .sig.
+# PHPXE_SIGNING_KEY = your signing key (the hex in ~/.config/phpxe-desktop/signing.key): the file gets a .sig
+# (required on GitHub Actions, as is build.protect "pack").
 # The code is protected as phpxe-desktop.json's build.protect says.
 # Used by .github/workflows/release.yml; works the same on your own computer.
 set -euo pipefail
@@ -25,6 +26,20 @@ command=$(php -r '$m = json_decode(file_get_contents("phpxe-desktop.json"), true
 if [ -n "${1:-}" ] && [ "$1" != "$version" ]; then
     echo "phpxe-desktop.json says version $version, the tag says $1: change one of them." >&2
     exit 1
+fi
+
+# A release for people (GitHub Actions, or RELEASE_STRICT=1) must be signed and carry its code packed: xe-market's
+# default list installs nothing else. PHPXE_ALLOW_UNSIGNED=1 / PHPXE_ALLOW_UNPACKED=1 let a test build through.
+if [ -n "${GITHUB_ACTIONS:-}" ] || [ -n "${RELEASE_STRICT:-}" ]; then
+    if [ -z "${PHPXE_SIGNING_KEY:-}" ] && [ -z "${PHPXE_ALLOW_UNSIGNED:-}" ]; then
+        echo "No PHPXE_SIGNING_KEY: add your signing key as the repository secret PHPXE_SIGNING_KEY (xe-deploy → Keys does it), then release again." >&2
+        exit 1
+    fi
+    protect=$(php -r 'echo json_decode(file_get_contents("phpxe-desktop.json"), true)["build"]["protect"] ?? "none";')
+    if [ "$protect" != pack ] && [ -z "${PHPXE_ALLOW_UNPACKED:-}" ]; then
+        echo "phpxe-desktop.json's build.protect is \"$protect\": releases carry their code packed (\"pack\")." >&2
+        exit 1
+    fi
 fi
 
 [ -d vendor ] || composer install --no-dev --no-progress --no-interaction
