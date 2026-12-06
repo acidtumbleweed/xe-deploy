@@ -385,7 +385,7 @@ async function renderProject(path, followRunning = true) {
           <p class="small muted">Commit them in xe-developer's Git tab (or put them aside) before a release.</p></div>` : ''}
         <div class="box"><h3>How it's released</h3>
           <ul class="list">
-            <li><span class="muted">Version in</span><span class="grow mono">${o.recipe.versionFiles.map((f) => h(f.file)).join(', ') || '—'}</span></li>
+            <li><span class="muted">Version in</span><span class="grow mono">${o.tagOnly ? '<span class="muted">only the tag (no file holds a version)</span>' : o.recipe.versionFiles.map((f) => h(f.file)).join(', ')}</span></li>
             <li><span class="muted">Tag</span><span class="grow mono">${h(o.recipe.tagPrefix)}&lt;version&gt;</span></li>
             <li><span class="muted">Checks</span><span class="grow">${o.recipe.checks.map((c) => h(c.label)).join(', ') || 'none'}</span></li>
             <li><span class="muted">Built by</span><span class="grow">${o.recipe.workflow ? `GitHub Actions: ${h(o.recipe.workflow.name)} <span class="small muted mono">.github/workflows/${h(o.recipe.workflow.file)}</span>` : 'no tag workflow (xe-deploy makes the GitHub release, no files)'}</span></li>

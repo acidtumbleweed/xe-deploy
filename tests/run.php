@@ -259,6 +259,44 @@ test('a version already in the files is only tagged', function () use ($jobs) {
     same(['git tag v0.3.0', 'git push origin main', 'git push origin v0.3.0'], array_column(Release::Steps($root, $plan, [], '', 'zeta'), 'label'));
 });
 
+test('a library whose version is only its tags gets a tag, no commit', function () use ($jobs) {
+    global $tmp;
+    // Like phpxe: composer.json without a version, no phpxe-desktop.json, no tags yet.
+    $origin = "$tmp/origins/libby.git";
+    $root = "$tmp/work/libby";
+    @mkdir("$root/tests", 0700, true);
+    sh(['git', 'init', '--bare', '-q', $origin], $tmp);
+    file_put_contents("$root/composer.json", json_encode(['name' => 'example/libby', 'type' => 'library', 'scripts' => ['test' => 'php tests/ok.php']], JSON_PRETTY_PRINT) . "\n");
+    file_put_contents("$root/tests/ok.php", "<?php echo \"tests ran\\n\";\n");
+    sh(['git', 'init', '-q', '-b', 'main'], $root);
+    sh(['git', 'add', '-A'], $root);
+    sh(['git', 'commit', '-qm', 'First'], $root);
+    sh(['git', 'remote', 'add', 'origin', 'https://github.com/example/libby.git'], $root);
+    sh(['git', 'config', '--global', "url.$origin.insteadOf", 'https://github.com/example/libby.git'], $tmp);
+    sh(['git', 'push', '-q', '-u', 'origin', 'main'], $root);
+    $o = Release::Overview($root);
+    same(true, $o['tagOnly']);
+    same(null, $o['version']);
+    same(null, $o['pendingVersion']);
+    same('0.1.0', $o['suggest']['default'], 'a first release from tags only');
+    $plan = Release::Plan($root, '0.1.0');
+    same([], labels($plan, 'error'), 'nothing in the way');
+    ok(in_array('The version is the tag', labels($plan, 'ok'), true), 'it says the tag is the version');
+    same(false, $plan['bump']);
+    same([], $plan['files']);
+    $steps = Release::Steps($root, $plan, ['c0'], '- First', 'libby');
+    // (no tag workflow: signed in with gh, a last step makes the GitHub release)
+    same(['Tests (composer test)', 'git tag v0.1.0', 'git push origin main', 'git push origin v0.1.0'], array_slice(array_column($steps, 'label'), 0, 4));
+    $steps = array_slice($steps, 0, 4);
+    same('ok', runJob($jobs, $steps)['state']);
+    same('v0.1.0', trim(sh(['git', 'tag', '-l'], $origin)));
+    same('First', trim(sh(['git', 'log', '-1', '--format=%s', 'main'], $origin)), 'no release commit');
+    $o = Release::Overview($root);
+    same('0.1.0', $o['version'], 'the last tag is the version');
+    same('0.1.1', $o['suggest']['default']);
+    ok(in_array('Nothing new since v0.1.0', labels(Release::Plan($root, '0.1.1'), 'warn'), true), 'nothing new');
+});
+
 test('a fresh clone gets its composer packages before the tests', function () use ($tmp) {
     $dir = "$tmp/fresh";
     @mkdir($dir, 0700, true);

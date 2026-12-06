@@ -89,7 +89,9 @@ checks: xe-market's default list installs only signed, packed apps.
 | `Cargo.toml` (at the top or one folder down, like `launcher/`) | `[package] version`, and that package in the `Cargo.lock` beside it |
 | `src/Config.php` | `const VERSION = '…'` (xepress) |
 
-Only the version itself changes: the rest of each file stays byte for byte. The checks are the project's
+Only the version itself changes: the rest of each file stays byte for byte. With none of these (a Composer library
+like phpxe, whose version Packagist reads from the tags) **the tag is the version**: the last tag is shown as the
+version, the first release suggests 0.1.0, and a release only tags and pushes (no version commit). The checks are the project's
 `composer test`, `cargo test`, `npm test`, or `php tests/run.php`. Releases are tagged `v<version>`.
 
 An `xe-deploy.json` at the project's top changes any of this:

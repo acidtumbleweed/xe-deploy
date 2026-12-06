@@ -25,29 +25,35 @@ final class Release
     {
         $recipe = Recipe::For($root);
         $git = Git::Status($root, $recipe['tagPrefix']);
-        $version = Recipe::VersionOf($recipe);
         $last = $git['lastTag']['version'] ?? null;
+        // No file holds a version (a Composer library: Packagist reads the tags): the last tag is the version.
+        $tagOnly = !$recipe['versionFiles'];
+        $version = $tagOnly ? $last : Recipe::VersionOf($recipe);
         $since = array_values(array_filter($git['since'], fn($c) => !self::IsReleaseCommit($c['subject'])));
         return [
             'path' => $root,
             'name' => Projects::NameOf($root),
             'version' => $version,
+            'tagOnly' => $tagOnly,
             'recipe' => $recipe,
             'disagree' => Recipe::Disagree($recipe),
             'git' => $git,
             'unreleased' => count($since),
             // The files say a newer version than the last tag: it was bumped and not released yet.
-            'pendingVersion' => $version !== null && ($last === null || Version::Compare($version, $last) > 0) ? $version : null,
+            'pendingVersion' => !$tagOnly && $version !== null && ($last === null || Version::Compare($version, $last) > 0) ? $version : null,
             'suggest' => self::Suggest($version, $last),
         ];
     }
 
-    /** The version a release would most likely be: the files' own if newer than the last tag, else the next patch. */
+    /**
+     * The version a release would most likely be: the files' own if newer than the last tag, else the next patch
+     * (0.1.0 when there's neither: a first release from tags only).
+     */
     public static function Suggest(?string $version, ?string $last): array
     {
         $base = $last ?? $version ?? '0.0.0';
         $next = Version::Next($base);
-        $default = $version !== null && ($last === null || Version::Compare($version, $last) > 0) ? $version : $next['patch'];
+        $default = $version !== null && ($last === null || Version::Compare($version, $last) > 0) ? $version : ($version === null && $last === null ? $next['minor'] : $next['patch']);
         return ['default' => $default, 'next' => $next, 'from' => $base];
     }
 
@@ -101,8 +107,8 @@ final class Release
 
         foreach ($recipe['problems'] as $p)
             $add('error', 'The release recipe has a problem', $p);
-        if (!$recipe['versionFiles'])
-            $add('error', 'No file holds a version', 'xe-deploy looks for phpxe-desktop.json, package.json, composer.json, Cargo.toml and src/Config.php; or list them in ' . Recipe::CONFIG . '.');
+        if ($o['tagOnly'])
+            $add('ok', 'The version is the tag', 'No file holds a version (xe-deploy looks in phpxe-desktop.json, package.json, composer.json, Cargo.toml and src/Config.php, or what ' . Recipe::CONFIG . ' lists): like a Composer library, whose version Packagist reads from the tags. Only the tag is made.');
         else
             $add('ok', 'Version files', implode(', ', array_map(fn($f) => "{$f['file']} ({$f['version']})", $recipe['versionFiles'])));
         if ($o['disagree'])
@@ -167,10 +173,10 @@ final class Release
             $add('warn', 'gh isn\'t signed in', 'Releases still work (git pushes with your own login), but xe-deploy can\'t see private repositories\' builds or add your notes to the release.');
 
         $files = self::Files($root, $recipe);
-        $bump = $o['version'] !== $version || $o['disagree'];
+        $bump = !$o['tagOnly'] && ($o['version'] !== $version || $o['disagree']);
         if ($bump && Version::Valid($version))
             $add('ok', "The version becomes $version", implode(', ', $files));
-        elseif (Version::Valid($version))
+        elseif (Version::Valid($version) && !$o['tagOnly'])
             $add('ok', "The files already say $version", 'Only the tag is made.');
 
         return [

@@ -11,7 +11,8 @@ of its own: settings.json in its data folder.
   with `SQLite3` read-only + `PRAGMA query_only`: never write it; not PDO, the bundled bulk PHP has no pdo_sqlite) + setting `projects`; removing one of xe-developer's = setting `hidden`.
 - **Recipe** (`Recipe::For`): version files (kinds json | cargo | regex; `Write()` replaces only the version's bytes,
   plus the crate's `Cargo.lock` entry), checks, tag prefix, branch, the tag workflow (secrets: `secrets.X || …` =
-  optional). `xe-deploy.json` overrides. A new kind of project = a branch in `Detect()`/`DetectChecks()` + README table.
+  optional). `xe-deploy.json` overrides. No version files = tag-only (`Overview` `tagOnly`: version = the last tag, first
+  release 0.1.0, `bump` false, so no commit): Composer libraries like phpxe. A new kind of project = a branch in `Detect()`/`DetectChecks()` + README table.
 - **Release** = `Plan()` (fetches, changes nothing; `error` blocks, `warn` doesn't) → `Steps()` (a `Jobs` job:
   checks, bin/step.php bump, commit only `Files()`, annotated tag, push branch then tag, `gh release create` only
   without a workflow). `State()/Undo()` never touch a tag that's on GitHub or one that can't be checked, and undo only
