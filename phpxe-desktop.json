@@ -1,7 +1,7 @@
 {
     "id": "com.acidtumbleweed.xedeploy",
     "name": "xe-deploy",
-    "version": "0.2.6",
+    "version": "0.2.7",
     "description": "Follow your projects and release them: version, tag, push, and watch GitHub build the release.",
     "docroot": "public",
     "entry": "public/index.php",
