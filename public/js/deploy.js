@@ -183,9 +183,13 @@ async function renderKeys() {
   if (token !== state.token) return;
   const places = [...k.drives, ...state.extraPlaces.filter((p) => !k.drives.some((d) => d.path === p.path))];
   const m = k.main;
-  const backup = k.backup || places.find((p) => p.backup)?.backup || null;
-  const mainSaved = m.public && places.some((p) => p.main === m.public);
-  const backupPlaces = places.filter((p) => p.backup);
+  const backup = k.backup || places.find((p) => p.backup)?.backup || k.vault.items.find((i) => i.kind === 'backup')?.public || null;
+  const v = k.vault;
+  const vaultOk = v.running && v.status === 'allowed';
+  const vMain = v.items.filter((i) => i.kind === 'main');
+  const vBackup = v.items.filter((i) => i.kind === 'backup');
+  const mainSaved = m.public && (places.some((p) => p.main === m.public) || vMain.some((i) => i.public === m.public));
+  const backupPlaces = [...places.filter((p) => p.backup), ...vBackup.map((i) => ({ name: `${i.drive_name} (vault)` }))];
   const keysJson = JSON.stringify([m.public, backup].filter(Boolean));
   main.innerHTML = `
     <div class="head"><div class="head-text"><h2>🔑 Signing keys</h2>
@@ -213,7 +217,7 @@ async function renderKeys() {
           ${backup ? `<ul class="list"><li><span class="muted">Public key</span><span class="grow mono" title="${h(backup)}">${h(short(backup))}</span><button type="button" class="link" data-copy="${h(backup)}" data-what="The backup's public key">copy</button></li>
               <li><span class="muted">Kept on</span><span class="grow">${backupPlaces.length ? backupPlaces.map((p) => h(p.name)).join(', ') : '<span class="warn-text">no drive plugged in holds it</span>'}</span></li></ul>
               ${backupPlaces.length === 1 ? '<p class="small warn-text">Only one copy: copy it to a second drive and keep that somewhere else.</p>' : ''}`
-          : '<p class="muted">None yet. Plug in a USB drive and make it there: it\'s made straight onto the drive, encrypted, and never kept on this computer.</p>'}
+          : '<p class="muted">None yet. Plug in a USB drive and make it there (in the drive vault, or a phpxe-keys folder): it\'s made straight onto the drive, encrypted, and never kept on this computer.</p>'}
         </div>
 
         <div class="box"><h3>For your listings</h3>
@@ -224,6 +228,25 @@ async function renderKeys() {
       </div>
 
       <div>
+        <div class="box"><h3>🔐 Drive vault</h3>
+          <p class="small muted">The encrypted vault on your drive that all your xe apps share, kept by xe-agent: one password, typed in xe-agent's
+          own window (never here). The backup key gets a password of its own too. Opening it needs xe-agent; a <code>phpxe-keys</code> copy
+          below opens without it.</p>
+          ${!vaultOk ? `<p class="warn-text small">${h(v.message)}</p>` : `
+            ${v.items.length ? `<ul class="list">${v.items.map((i) => `<li><span class="grow"><b>${i.kind === 'main' ? 'Main key' : 'Backup key'}</b>${i.locked ? ' 🔒' : ''} on ${h(i.drive_name)}
+                <span class="small muted">${h(i.saved.replace('T', ' ').replace(/:\d\dZ$/, ' UTC'))}</span><br>
+                <span class="small">${i.kind === 'main' ? (i.public === m.public ? '<span class="good-text">this computer\'s main key ✓</span>' : `<span class="warn-text">another main key (${h(short(i.public))})</span>`) : `<span class="mono">${h(short(i.public))}</span>`}</span></span>
+              <span class="actions">
+                ${i.kind === 'main' && !m.exists ? `<button type="button" class="primary" data-v-restore="${h(i.drive)}">Put the main key back</button>` : ''}
+                ${i.kind === 'backup' && m.exists ? `<button type="button" class="danger" data-v-replace="${h(i.drive)}">Replace the main key…</button>` : ''}
+                ${v.drives.length > 1 ? `<button type="button" data-v-copy="${h(i.drive)}" data-kind="${i.kind}">Copy to…</button>` : ''}
+              </span></li>`).join('')}</ul>` : `<p class="muted small">${v.drives.length ? 'No keys in the vaults plugged in yet.' : 'No drive is plugged in.'}</p>`}
+            <div class="actions">
+              ${m.public && v.drives.length ? `<button type="button" data-v-save>${vMain.some((i) => i.public === m.public) ? 'Save the main key again' : 'Save the main key to the vault'}</button>` : ''}
+              ${!backup && v.drives.length ? '<button type="button" data-v-backup>Make the backup key in the vault</button>' : ''}
+            </div>`}
+        </div>
+
         <div class="box"><h3>Drives</h3>
           ${places.length ? `<ul class="list drives">${places.map((p, i) => `<li>
               <span class="grow"><b>${h(p.name)}</b> <span class="small muted mono">${h(p.path)}</span><br>
@@ -236,6 +259,7 @@ async function renderKeys() {
                 ${(p.main || p.backup) && places.length > 1 ? `<button type="button" data-k-copyto="${i}">Copy to…</button>` : ''}
                 ${p.main && !m.exists ? `<button type="button" class="primary" data-k-restore="${i}">Put the main key back</button>` : ''}
                 ${p.backup && m.exists ? `<button type="button" class="danger" data-k-replace="${i}">Replace the main key…</button>` : ''}
+                ${vaultOk && v.drives.length ? ['main', 'backup'].filter((kd) => p[kd] && !v.items.some((x) => x.kind === kd && x.public === p[kd])).map((kd) => `<button type="button" data-k-into="${i}" data-kind="${kd}">${kd === 'main' ? 'Main' : 'Backup'} key into the vault</button>`).join('') : ''}
               </span></li>`).join('')}</ul>`
           : '<p class="muted">No drive is plugged in. Plug in a USB drive (it shows here), or pick a folder.</p>'}
           <p><button type="button" class="link" data-k-folder>Use another folder…</button></p>
@@ -298,6 +322,30 @@ async function renderKeys() {
     if (!confirm('Replace the main key?\n\nOnly do this when it\'s lost or leaked. The backup key (from this drive) vouches for a new main key, so people\'s installs accept it. Afterwards: set the secret on GitHub again (and the endorsement variable), save the new key to your drives, and change your listings\' keys.\n\nThe old key file is moved aside, not deleted.')) return;
     const pass = passphrase(false);
     if (pass !== null) run(b, () => api('/api/keys/replace', { path: places[b.dataset.kReplace].path, passphrase: pass }), 'A new main key, vouched for by the backup. Next: GitHub, your drives and your listings.');
+  }));
+  // The drive vault: these calls wait while the person types the vault's password in xe-agent's window.
+  const inVault = (b, fn, done) => { toast('Type the vault\'s password in xe-agent\'s window…'); run(b, fn, done); };
+  const vSave = qs('[data-v-save]', main);
+  if (vSave) vSave.onclick = () => inVault(vSave, () => api('/api/keys/vault/save', {}), (r) => `The main key is in the vault on ${r.saved.drive.split('/').pop()}.`);
+  const vBackupBtn = qs('[data-v-backup]', main);
+  if (vBackupBtn) vBackupBtn.onclick = () => {
+    if (!confirm('Make the backup key in the drive vault?\n\nIt\'s made in memory and goes straight into the vault, never onto this computer. xe-agent asks for the vault\'s password and a password of the backup\'s own: keep both somewhere safe.')) return;
+    inVault(vBackupBtn, () => api('/api/keys/vault/backup', {}), 'The backup key is in the vault: add its public key to your listings, then copy it to a second drive.');
+  };
+  qsa('[data-v-restore]', main).forEach((b) => (b.onclick = () => inVault(b, () => api('/api/keys/vault/restore', { drive: b.dataset.vRestore }), 'The main key is back on this computer.')));
+  qsa('[data-v-replace]', main).forEach((b) => (b.onclick = () => {
+    if (!confirm('Replace the main key?\n\nOnly do this when it\'s lost or leaked. The backup key (from the vault) vouches for a new main key, so people\'s installs accept it. Afterwards: set the secret on GitHub again (and the endorsement variable), save the new key to your drives, and change your listings\' keys.\n\nThe old key file is moved aside, not deleted.')) return;
+    inVault(b, () => api('/api/keys/vault/replace', { drive: b.dataset.vReplace }), 'A new main key, vouched for by the backup. Next: GitHub, your drives and your listings.');
+  }));
+  qsa('[data-v-copy]', main).forEach((b) => (b.onclick = () => {
+    const others = v.drives.filter((d) => d.path !== b.dataset.vCopy && d.writable);
+    const choice = window.prompt(`Copy it to which drive's vault? (xe-agent asks for the password of each)\n\n${others.map((d, i) => `${i + 1}. ${d.name}${d.vault ? '' : ' (no vault yet: one is made)'}`).join('\n')}`, '1');
+    const to = others[parseInt(choice ?? '', 10) - 1];
+    if (to) inVault(b, () => api('/api/keys/vault/copy', { kind: b.dataset.kind, from: b.dataset.vCopy, to: to.path }), `Copied to the vault on ${to.name}.`);
+  }));
+  qsa('[data-k-into]', main).forEach((b) => (b.onclick = () => {
+    const pass = passphrase(false);
+    if (pass !== null) inVault(b, () => api('/api/keys/vault/into', { path: places[b.dataset.kInto].path, kind: b.dataset.kind, passphrase: pass }), 'It\'s in the vault too. The phpxe-keys copy stays as it was.');
   }));
   qsa('[data-k-gh]', main).forEach((b) => (b.onclick = () => run(b, () => api('/api/keys/github', { repo: b.dataset.kGh }), (r) => `Set on ${b.dataset.kGh}${r.variable ? ' (with the endorsement)' : ''}.`)));
   const all = qs('[data-k-gh-all]', main);

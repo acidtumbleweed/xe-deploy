@@ -38,6 +38,10 @@ $cacheDir = $desktop ? Desktop::CacheDir() : (getenv('XEDEPLOY_CACHE') ?: __DIR_
 @mkdir($cacheDir, 0775, true);
 
 $settings = new Settings("$dataDir/settings.json");
+// The drive vault every xe app shares, through xe-agent (its client, copied from xe-agent, in lib/).
+require_once __DIR__ . '/../lib/XeAgent.php';
+Keys::$vault = fn() => \XeAgent\Client\XeAgent::Connect('com.acidtumbleweed.xedeploy', 'xe-deploy', [], "$dataDir/xe-agent.key",
+    'Keeps your signing keys in the drive vault.');
 $xeDevDb = getenv('XEDEPLOY_XEDEV_DB') ?: ($desktop ? Projects::XeDeveloperDb($dataDir) : null);
 $projects = new Projects($settings, $xeDevDb ?: null);
 $jobs = new Jobs("$dataDir/jobs");
@@ -172,6 +176,29 @@ if ($method === 'POST')
                 json_out(['ok' => true, 'main' => Keys::Restore(str_in($b, 'path'), (string)($b['passphrase'] ?? ''))]);
             case '/api/keys/replace':
                 json_out(['ok' => true, 'main' => Keys::Replace(str_in($b, 'path'), (string)($b['passphrase'] ?? ''))]);
+            case '/api/keys/vault/save':
+                set_time_limit(0);
+                json_out(['ok' => true, 'saved' => Keys::VaultSaveMain(str_in($b, 'drive') ?: null)]);
+            case '/api/keys/vault/backup':
+                set_time_limit(0);
+                $r = Keys::VaultMakeBackup(str_in($b, 'drive') ?: null, ($b['protect'] ?? true) !== false);
+                $settings->Set('backupKey', $r['public']);
+                json_out(['ok' => true] + $r);
+            case '/api/keys/vault/restore':
+                set_time_limit(0);
+                json_out(['ok' => true, 'main' => Keys::VaultRestore(str_in($b, 'drive') ?: null)]);
+            case '/api/keys/vault/replace':
+                set_time_limit(0);
+                json_out(['ok' => true, 'main' => Keys::VaultReplace(str_in($b, 'drive') ?: null)]);
+            case '/api/keys/vault/copy':
+                set_time_limit(0);
+                json_out(['ok' => true, 'saved' => Keys::VaultCopy(str_in($b, 'kind'), str_in($b, 'from'), str_in($b, 'to'))]);
+            case '/api/keys/vault/into':
+                set_time_limit(0);
+                $r = Keys::IntoVault(str_in($b, 'path'), str_in($b, 'kind'), (string)($b['passphrase'] ?? ''), str_in($b, 'drive') ?: null);
+                if (str_in($b, 'kind') === 'backup')
+                    $settings->Set('backupKey', $r['public']);
+                json_out(['ok' => true, 'saved' => $r]);
             case '/api/keys/github':
                 $repo = str_in($b, 'repo');
                 $repos = array_column(key_projects($projects), 'repo');
@@ -227,6 +254,7 @@ if ($path === '/api/keys')
         'main' => $main,
         'backup' => is_string($backup) && Keys::ValidPublic($backup) ? $backup : null,
         'drives' => Keys::Drives(),
+        'vault' => Keys::VaultState(),
         'projects' => key_projects($projects, true),
         'gh' => GitHub::SignedIn() ? GitHub::User() : null,
         'minPassphrase' => Keys::MIN_PASSPHRASE,

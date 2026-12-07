@@ -525,6 +525,103 @@ test('keys: a main key, encrypted copies on drives, a backup that never touches 
     Keys::$root = '';
 });
 
+/** xe-agent's drive vault, in memory: two drives; the person's answer in xe-agent's window is `$answer`. */
+final class FakeVault
+{
+    public array $items = []; // drive => name => [data, label, locked]
+    public string $answer = 'yes';
+    public array $saves = [];
+
+    public function Status(): string { return 'allowed'; }
+    public function VaultDrives(): array { return [['path' => '/m/red', 'name' => 'red', 'writable' => true, 'vault' => true], ['path' => '/m/blue', 'name' => 'blue', 'writable' => true, 'vault' => true]]; }
+    public function VaultList(?string $drive = null): array
+    {
+        $out = [];
+        foreach ($this->items as $d => $items)
+            foreach ($items as $n => $i)
+                $out[] = ['drive' => $d, 'drive_name' => basename($d), 'name' => $n, 'label' => $i[1], 'saved' => '2026-12-07T10:00:00Z', 'bytes' => strlen($i[0]), 'locked' => $i[2]];
+        return $out;
+    }
+    public function VaultSave(string $name, string $data, array $opts = []): array
+    {
+        $this->Answer();
+        $d = $opts['drive'] ?? '/m/red';
+        $this->items[$d][$name] = [$data, $opts['label'] ?? '', !empty($opts['protect'])];
+        $this->saves[] = $opts;
+        return ['drive' => $d, 'name' => $name, 'label' => $opts['label'] ?? '', 'saved' => '2026-12-07T10:00:00Z', 'bytes' => strlen($data), 'locked' => !empty($opts['protect'])];
+    }
+    public function VaultLoad(string $name, ?string $drive = null): array
+    {
+        $this->Answer();
+        foreach ($this->items as $d => $items)
+            if (($drive === null || $d === $drive) && isset($items[$name]))
+                return ['data' => $items[$name][0], 'name' => $name, 'drive' => $d];
+        throw new \XeAgent\Client\XeAgentError('not_found', 'none');
+    }
+    private function Answer(): void
+    {
+        if ($this->answer !== 'yes')
+            throw new \XeAgent\Client\XeAgentError($this->answer, 'no');
+    }
+}
+
+test('keys in the drive vault: saved, made there, put back, copied, and the backup vouches from it', function () use ($tmp) {
+    require_once __DIR__ . '/../lib/XeAgent.php';
+    Keys::$keyFile = "$tmp/vault-keys/config/signing.key";
+    $vault = new FakeVault();
+    Keys::$vault = fn() => $vault;
+    Keys::ForgetAgent();
+    $m = Keys::MakeMain();
+    same([], Keys::VaultState()['items']);
+    Keys::VaultSaveMain();
+    $state = Keys::VaultState();
+    same([['kind' => 'main', 'public' => $m['public'], 'drive' => '/m/red', 'drive_name' => 'red', 'saved' => '2026-12-07T10:00:00Z', 'locked' => false]], $state['items'], 'the label names the public key');
+    $b = Keys::VaultMakeBackup();
+    same(true, $vault->saves[1]['protect'], 'the backup gets a password of its own');
+    same([], glob(dirname(Keys::$keyFile) . '/backup*'), 'nothing of the backup on this computer');
+    try { Keys::VaultMakeBackup('/m/blue'); ok(false, 'a second backup'); } catch (\RuntimeException $e) { ok(str_contains($e->getMessage(), 'already'), $e->getMessage()); }
+    Keys::VaultCopy('backup', '/m/red', '/m/blue');
+    same(true, $vault->items['/m/blue']['backup-key'][2], 'a copied backup keeps its own password');
+    same($vault->items['/m/red']['backup-key'][0], $vault->items['/m/blue']['backup-key'][0]);
+
+    // A lost computer: back from the vault; never over a key.
+    rename(Keys::$keyFile, Keys::$keyFile . '.gone');
+    same($m['public'], Keys::VaultRestore()['public']);
+    try { Keys::VaultRestore(); ok(false, 'over a key'); } catch (\RuntimeException $e) { ok(str_contains($e->getMessage(), 'Couldn\'t create'), 'never over a key'); }
+
+    // A leaked key: the vault's backup vouches for a new one.
+    $vault->answer = 'rejected';
+    try { Keys::VaultReplace(); ok(false, 'said no'); } catch (\RuntimeException $e) { ok(str_contains($e->getMessage(), 'said no'), $e->getMessage()); same($m['public'], Keys::Main()['public'], 'nothing changed'); }
+    $vault->answer = 'yes';
+    $new = Keys::VaultReplace('/m/blue');
+    ok($new['public'] !== $m['public'], 'a new key');
+    same($b['public'], Keys::CheckEndorsement($new['endorsements'][0], $new['public']), 'the backup vouches for it');
+    try { Keys::VaultSaveMain('/m/red'); ok(false, 'over another main key'); } catch (\RuntimeException $e) { ok(str_contains($e->getMessage(), 'another main key'), $e->getMessage()); }
+    Keys::VaultSaveMain('/m/blue');
+    rename(Keys::$keyFile, Keys::$keyFile . '.gone2');
+    @unlink(Keys::$keyFile . '.endorsements');
+    same($new['endorsements'], Keys::VaultRestore('/m/blue')['endorsements'], 'the endorsement travels with the key');
+
+    // A phpxe-keys/ copy moves into the vault (the copy stays).
+    $drive = "$tmp/vault-keys/stick";
+    @mkdir($drive, 0700, true);
+    Keys::SaveMain($drive, 'a long passphrase here');
+    $vault->items = [];
+    Keys::IntoVault($drive, 'main', 'a long passphrase here');
+    same($new['public'], Keys::VaultState()['items'][0]['public']);
+    ok(is_file("$drive/phpxe-keys/signing.key.enc"), 'the old copy stays');
+    try { Keys::IntoVault($drive, 'main', 'the wrong passphrase'); ok(false, 'wrong passphrase'); } catch (\RuntimeException) { }
+
+    // Without xe-agent.
+    Keys::$vault = fn() => null;
+    Keys::ForgetAgent();
+    same(false, Keys::VaultState()['running']);
+    try { Keys::VaultSaveMain(); ok(false, 'without xe-agent'); } catch (\RuntimeException $e) { ok(str_contains($e->getMessage(), 'xe-agent'), $e->getMessage()); }
+    Keys::$vault = null;
+    Keys::ForgetAgent();
+    Keys::$keyFile = null;
+});
+
 exec('rm -rf ' . escapeshellarg($tmp));
 echo "\n" . ($failed ? "$failed failed, " : '') . "$passed passed\n";
 exit($failed ? 1 : 0);

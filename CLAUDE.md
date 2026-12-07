@@ -27,7 +27,11 @@ of its own: settings.json in its data folder.
   decrypted in memory (`Replace` = endorse a new main key, `Endorse()` = phpxe-desktop's endorsement message). Never
   over a key (`WriteNew` = fopen x, `Put` = temp + rename). Passphrases never stored. `ToGitHub` = `gh secret set` with
   the key on stdin (never argv) + `gh variable set` for endorsements. Drives = /proc/mounts under /run/media, /media.
-  Tests: `$keyFile`, `$mounts`, `$root`, `$gh`; the test also signs/verifies with the real phpxe-desktop when present.
+  **Drive vault** (region in Keys, xe-agent's `Vault*` client in lib/XeAgent.php, copied from xe-agent): items
+  `VAULT_ITEMS` with data `VAULT_FORMAT` JSON {seed, public, endorsements}, public key also in the label; the vault's
+  password is typed in xe-agent's window only; seeds only pass through memory; `Keys::$vault` = the connector (index.php),
+  tests use a fake; POST /api/keys/vault/* call `set_time_limit(0)` (they wait for the person).
+  Tests: `$keyFile`, `$mounts`, `$root`, `$gh`, `$vault`; the test also signs/verifies with the real phpxe-desktop when present.
 - **Releases are signed and packed**: Plan() errors on a missing PHPXE_SIGNING_KEY secret and on build.protect ≠ pack;
   bin/release.sh refuses both on GitHub Actions.
 - Opening a folder: `install.openUrl` = `/open?path={path}`, so `xe-deploy <folder>` (xe-developer's Release button)

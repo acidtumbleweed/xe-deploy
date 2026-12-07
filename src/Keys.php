@@ -351,9 +351,19 @@ final class Keys
         if ($text === false)
             throw new \RuntimeException("There's no main key in $dir.");
         $seed = self::Decrypt($text, $passphrase);
+        $lines = is_file("$dir/signing.key.endorsements") ? preg_split('~\R~', trim((string)file_get_contents("$dir/signing.key.endorsements"))) : [];
+        return self::PutBack($seed, $lines);
+    }
+
+    /** Writes a main key back (never over one), with the endorsement lines that vouch for it. */
+    private static function PutBack(string $seed, array $endorsements): array
+    {
+        $public = self::PublicOf($seed);
         self::WriteNew(self::KeyFile(), $seed);
-        if (is_file("$dir/signing.key.endorsements"))
-            file_put_contents(self::KeyFile() . '.endorsements', (string)file_get_contents("$dir/signing.key.endorsements"));
+        $lines = array_values(array_filter(array_map('trim', $endorsements), fn($l) => $l !== '' && self::CheckEndorsement($l, $public) !== null));
+        if ($lines)
+            file_put_contents(self::KeyFile() . '.endorsements', implode("\n", $lines) . "\n");
+        sodium_memzero($seed);
         return self::Main();
     }
 
@@ -368,7 +378,12 @@ final class Keys
         $text = @file_get_contents("$dir/backup.key.enc");
         if ($text === false)
             throw new \RuntimeException("There's no backup key in $dir.");
-        $backup = self::Decrypt($text, $passphrase); // first: nothing changes if it won't open
+        return self::ReplaceWith(self::Decrypt($text, $passphrase)); // first: nothing changes if it won't open
+    }
+
+    /** Replace() with the backup's seed in hand (from a drive copy or the vault). */
+    private static function ReplaceWith(string $backup): array
+    {
         $file = self::KeyFile();
         $old = null;
         if (file_exists($file))
@@ -476,6 +491,197 @@ final class Keys
             PHP;
         self::Put("$dir/README.txt", $readme, true);
         self::Put("$dir/decrypt-key.php", $php, true);
+    }
+
+    // endregion
+
+    // region the drive vault (through xe-agent)
+
+    /*
+     * The keys can also live in the drive vault every xe app shares (xe-agent keeps it: one password, typed in
+     * xe-agent's own window, never here). Items: `signing-key` (the main key) and `backup-key` (the backup, with a
+     * password of its own by default), each JSON {format, seed, public, endorsements}; the label names the public key,
+     * so it can be read without a password. Seeds only pass through memory. phpxe-keys/ copies stay as they are.
+     */
+    public const VAULT_ITEMS = ['main' => 'signing-key', 'backup' => 'backup-key'];
+    public const VAULT_FORMAT = 'phpxe-desktop signing key v1';
+    /** fn() => xe-agent's client (or anything with Vault*), or null when it isn't running. Set by index.php and tests. */
+    public static ?\Closure $vault = null;
+    private static ?object $agent = null;
+
+    private static function Agent(): ?object
+    {
+        if (self::$agent === null && self::$vault !== null)
+            try { self::$agent = (self::$vault)(); } catch (\Throwable) { }
+        return self::$agent;
+    }
+
+    /** Tests: connect again. */
+    public static function ForgetAgent(): void
+    {
+        self::$agent = null;
+    }
+
+    /**
+     * For the page: running, status (allowed | pending | blocked), message, drives (plugged in: {path, name, vault}),
+     * items [{kind main|backup, public, drive, drive_name, saved, locked}].
+     */
+    public static function VaultState(): array
+    {
+        $a = self::Agent();
+        if ($a === null)
+            return ['running' => false, 'status' => '', 'message' => 'The drive vault is kept by xe-agent: install it from xe-market and start it.', 'drives' => [], 'items' => []];
+        $out = ['running' => true, 'status' => $a->Status(), 'message' => '', 'drives' => [], 'items' => []];
+        $out['message'] = match ($out['status']) {
+            'allowed' => '',
+            'pending' => 'Allow xe-deploy in xe-agent first (it\'s waiting in its window).',
+            default => 'xe-deploy is blocked in xe-agent.',
+        };
+        if ($out['status'] !== 'allowed')
+            return $out;
+        try
+        {
+            $out['drives'] = $a->VaultDrives();
+            $kinds = array_flip(self::VAULT_ITEMS);
+            foreach ($a->VaultList() as $i)
+                if (isset($kinds[$i['name']]))
+                    $out['items'][] = ['kind' => $kinds[$i['name']], 'public' => preg_match('~([0-9a-f]{64})$~', (string)$i['label'], $m) ? $m[1] : null,
+                        'drive' => $i['drive'], 'drive_name' => $i['drive_name'], 'saved' => $i['saved'], 'locked' => (bool)$i['locked']];
+        }
+        catch (\Throwable $e)
+        {
+            $out['message'] = $e->getMessage();
+        }
+        return $out;
+    }
+
+    /** The main key into the vault (a drive the person picks in xe-agent, or $drive). */
+    public static function VaultSaveMain(?string $drive = null): array
+    {
+        $main = self::Main();
+        if (!$main['exists'] || $main['public'] === null)
+            throw new \RuntimeException('There\'s no main key to save: make one first.');
+        $have = array_filter(self::VaultState()['items'], fn($i) => $i['kind'] === 'main' && $i['public'] !== $main['public'] && ($drive === null || $i['drive'] === $drive));
+        if ($have && $drive !== null)
+            throw new \RuntimeException('That vault holds another main key (' . reset($have)['public'] . '): keep it, or save to another drive.');
+        $seed = trim((string)file_get_contents($main['file']));
+        return self::VaultPut('main', $seed, $main['endorsements'], $drive, false);
+    }
+
+    /**
+     * A new backup key made straight into the vault (never written to this computer), with a password of its own unless
+     * $protect is false. Refused when a vault plugged in has one already. Returns {saved, public}.
+     */
+    public static function VaultMakeBackup(?string $drive = null, bool $protect = true): array
+    {
+        foreach (self::VaultState()['items'] as $i)
+            if ($i['kind'] === 'backup')
+                throw new \RuntimeException("The vault on {$i['drive_name']} holds a backup key already: copy that one to other drives instead of making another.");
+        $seed = bin2hex(random_bytes(32));
+        $public = self::PublicOf($seed);
+        $saved = self::VaultPut('backup', $seed, [], $drive, $protect);
+        return ['saved' => $saved, 'public' => $public];
+    }
+
+    /** Puts the main key back on this computer from the vault (never over one). */
+    public static function VaultRestore(?string $drive = null): array
+    {
+        if (file_exists(self::KeyFile()))
+            throw new \RuntimeException('Couldn\'t create ' . self::KeyFile() . ': there is one already.');
+        $k = self::VaultGet('main', $drive);
+        return self::PutBack($k['seed'], $k['endorsements']);
+    }
+
+    /** Replace() with the backup key from the vault. */
+    public static function VaultReplace(?string $drive = null): array
+    {
+        $k = self::VaultGet('backup', $drive);
+        return self::ReplaceWith($k['seed']);
+    }
+
+    /** Copies a key from one vault to another (two windows in xe-agent: open one, then the other). */
+    public static function VaultCopy(string $kind, string $from, string $to): array
+    {
+        if ($from === $to)
+            throw new \RuntimeException('That\'s the same drive.');
+        $k = self::VaultGet($kind, $from);
+        $locked = (bool)array_filter(self::VaultState()['items'], fn($i) => $i['kind'] === $kind && $i['drive'] === $from && $i['locked']);
+        return self::VaultPut($kind, $k['seed'], $k['endorsements'], $to, $locked);
+    }
+
+    /** A phpxe-keys/ copy (opened with its passphrase) into the vault. The phpxe-keys/ files stay. */
+    public static function IntoVault(string $path, string $kind, string $passphrase, ?string $drive = null): array
+    {
+        $dir = self::Target($path) . '/' . self::FOLDER;
+        $file = $kind === 'main' ? "$dir/signing.key.enc" : ($kind === 'backup' ? "$dir/backup.key.enc" : throw new \RuntimeException('Main or backup?'));
+        $text = @file_get_contents($file);
+        if ($text === false)
+            throw new \RuntimeException("There's no $kind key in $dir.");
+        $seed = self::Decrypt($text, $passphrase);
+        $lines = $kind === 'main' && is_file("$dir/signing.key.endorsements") ? preg_split('~\R~', trim((string)file_get_contents("$dir/signing.key.endorsements"))) : [];
+        return self::VaultPut($kind, $seed, $lines, $drive, $kind === 'backup') + ['public' => self::PublicOf($seed)];
+    }
+
+    private static function VaultPut(string $kind, string $seed, array $endorsements, ?string $drive, bool $protect): array
+    {
+        $a = self::Ready();
+        $public = self::PublicOf($seed);
+        $json = json_encode(['format' => self::VAULT_FORMAT, 'seed' => $seed, 'public' => $public,
+            'endorsements' => array_values(array_filter(array_map('trim', $endorsements), fn($l) => $l !== '' && self::CheckEndorsement($l, $public) !== null))]);
+        sodium_memzero($seed);
+        try
+        {
+            return $a->VaultSave(self::VAULT_ITEMS[$kind], $json, ['label' => ($kind === 'main' ? 'Main signing key ' : 'Backup signing key ') . $public, 'protect' => $protect]
+                + ($drive ? ['drive' => $drive] : []));
+        }
+        catch (\Throwable $e)
+        {
+            throw new \RuntimeException(self::Why($e));
+        }
+        finally
+        {
+            sodium_memzero($json);
+        }
+    }
+
+    /** {seed, public, endorsements} from the vault, checked. */
+    private static function VaultGet(string $kind, ?string $drive): array
+    {
+        $a = self::Ready();
+        try
+        {
+            $r = $a->VaultLoad(self::VAULT_ITEMS[$kind], $drive ?: null);
+        }
+        catch (\Throwable $e)
+        {
+            throw new \RuntimeException(self::Why($e));
+        }
+        $d = json_decode((string)$r['data'], true);
+        sodium_memzero($r['data']);
+        if (!is_array($d) || ($d['format'] ?? '') !== self::VAULT_FORMAT || !is_string($d['seed'] ?? null))
+            throw new \RuntimeException('The key in the vault is damaged.');
+        $public = self::PublicOf($d['seed']);
+        if ($public !== ($d['public'] ?? ''))
+            throw new \RuntimeException('The key inside isn\'t the one the vault names: it\'s damaged.');
+        return ['seed' => $d['seed'], 'public' => $public, 'endorsements' => array_values(array_filter((array)($d['endorsements'] ?? []), 'is_string'))];
+    }
+
+    private static function Ready(): object
+    {
+        $s = self::VaultState();
+        if (!$s['running'] || $s['status'] !== 'allowed')
+            throw new \RuntimeException($s['message']);
+        return self::Agent();
+    }
+
+    private static function Why(\Throwable $e): string
+    {
+        return match (property_exists($e, 'type') ? $e->type : '') {
+            'rejected' => 'You said no in xe-agent: nothing was done.',
+            'not_confirmed' => 'Nobody opened the vault in xe-agent in time: nothing was done.',
+            'not_found' => 'No vault plugged in holds that key. Plug in the drive it\'s on.',
+            default => $e->getMessage(),
+        };
     }
 
     // endregion

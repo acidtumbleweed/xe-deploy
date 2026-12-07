@@ -76,12 +76,12 @@
             "source": {
                 "type": "git",
                 "url": "https://github.com/acidtumbleweed/phpxe-desktop.git",
-                "reference": "ab7aaf1c96e7e69c4f857b0cdc58004a6b561b14"
+                "reference": "0b6a6ad0de212ea3cc7c73e2c9cc05b34d3228e1"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/acidtumbleweed/phpxe-desktop/zipball/ab7aaf1c96e7e69c4f857b0cdc58004a6b561b14",
-                "reference": "ab7aaf1c96e7e69c4f857b0cdc58004a6b561b14",
+                "url": "https://api.github.com/repos/acidtumbleweed/phpxe-desktop/zipball/0b6a6ad0de212ea3cc7c73e2c9cc05b34d3228e1",
+                "reference": "0b6a6ad0de212ea3cc7c73e2c9cc05b34d3228e1",
                 "shasum": ""
             },
             "require": {
@@ -111,7 +111,7 @@
                 "source": "https://github.com/acidtumbleweed/phpxe-desktop/tree/main",
                 "issues": "https://github.com/acidtumbleweed/phpxe-desktop/issues"
             },
-            "time": "2026-12-05T17:03:22+00:00"
+            "time": "2026-12-05T22:07:15+00:00"
         }
     ],
     "packages-dev": [],

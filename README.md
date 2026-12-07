@@ -72,6 +72,13 @@ and "A backup key"):
   never stored). Next to them go the public keys, a README and `decrypt-key.php`, to open them without xe-deploy.
   **Copy to…** puts the same encrypted files on a second drive. **Put the main key back** restores it on a new
   computer.
+- **🔐 Drive vault**: the same drive can hold the encrypted vault every xe app shares, kept by xe-agent (its README
+  "Drive vault"): one password for the whole vault, typed in xe-agent's own window, never in xe-deploy. **Save the main
+  key to the vault**, **Make the backup key in the vault** (it gets a password of its own as well, by default),
+  **Main/Backup key into the vault** for a `phpxe-keys` copy already on a drive, **Copy to…** another drive's vault,
+  **Put the main key back** and **Replace the main key…** from it. Items `xe-deploy/signing-key` and
+  `xe-deploy/backup-key` (the seed, public key and endorsements). Opening them needs xe-agent; the `phpxe-keys` copies
+  don't, so keep one of those too.
 - **GitHub**: every project whose release workflow reads `PHPXE_SIGNING_KEY` is listed, showing whether the secret is
   set. **Set the secret** runs `gh secret set` (the key goes to gh on its input, never on a command line). After a
   replacement it also sets the variable `PHPXE_SIGNING_ENDORSEMENTS`. Without gh, **Copy the main key** puts it on the
