@@ -137,6 +137,11 @@ test('programs started from a desktop menu still find cargo in ~/.cargo/bin', fu
             usleep(100000);
         $got = $jobs->Get($job);
         ok(($got['exit']['code'] ?? null) === 0 && str_contains($got['log'] ?? '', 'cargo 1.99.0'), 'a release step runs cargo: ' . json_encode($got));
+        $job = $jobs->Start('missing', [['label' => 'nothing', 'argv' => ['no-such-tool-xd', '--version']]]);
+        for ($i = 0; $i < 100 && ($jobs->Get($job)['exit'] ?? null) === null; $i++)
+            usleep(100000);
+        $log = $jobs->Get($job)['log'] ?? '';
+        ok(str_contains($log, "Looked for it in:") && str_contains($log, $bin), 'a missing program names the folders searched: ' . $log);
         ok(!in_array("$tmp/go/bin", explode(':', XeDeploy\Proc::Env()['PATH']), true), 'missing folders stay off');
     }
     finally

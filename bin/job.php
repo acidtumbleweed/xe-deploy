@@ -55,7 +55,10 @@ foreach ($steps as $i => $step)
     $p = @proc_open($argvStep, $io, $pipes, $cwd, $spec['env'] ?? null);
     if (!is_resource($p))
     {
-        file_put_contents($log, "Couldn't start {$step['argv'][0]}: is it installed?\n", FILE_APPEND);
+        $name = $step['argv'][0];
+        $searched = str_contains($name, '/') ? '' : "\nLooked for it in:\n  " . implode("\n  ", array_filter(explode(':', (string)($spec['env']['PATH'] ?? getenv('PATH'))))) . "\n"
+            . "If it's somewhere else (`command -v $name` in a terminal says where), link it into ~/.local/bin, or open xe-deploy from a terminal.";
+        file_put_contents($log, "Couldn't start $name: is it installed?$searched\n", FILE_APPEND);
         $finish(['code' => 127, 'step' => $i]);
         exit(1);
     }
