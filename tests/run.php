@@ -193,11 +193,26 @@ test('xe-deploy.json adds a version file by pattern and replaces the checks', fu
     ]);
     $r = Recipe::For($root);
     same(['phpxe-desktop.json', 'launcher/Cargo.toml', 'VERSION.php'], array_column($r['versionFiles'], 'file'));
-    same([['label' => 'Lint', 'argv' => ['php', '-l', 'VERSION.php'], 'cwd' => '', 'id' => 'c0']], $r['checks']);
+    same([['label' => 'Lint', 'argv' => ['php', '-l', 'VERSION.php'], 'cwd' => '', 'id' => 'c0', 'missing' => false, 'github' => null]], $r['checks']);
     same('release-', $r['tagPrefix']);
     same(1, count($r['problems']), 'a path outside the project is refused');
     Recipe::Write($root, $r, '1.0.0');
     same("<?php\nconst APP_VERSION = '1.0.0';\n", file_get_contents("$root/VERSION.php"));
+});
+
+test('a check whose program isn\'t installed is left out, and GitHub\'s run of it is named', function () {
+    $root = project('omicron', [
+        'xe-deploy.json' => json_encode(['checks' => [['label' => 'Rusty', 'run' => 'no-such-tool-xd test', 'cwd' => 'launcher'], ['label' => 'Other', 'run' => 'no-other-tool-xd check'], ['label' => 'Lint', 'run' => 'php -l phpxe-desktop.json']]]),
+        '.github/workflows/ci.yml' => "name: CI\non:\n  push:\njobs:\n  t:\n    steps:\n      - working-directory: launcher\n        run: |\n          echo hi\n          no-such-tool-xd test --quiet\n",
+    ]);
+    $r = Recipe::For($root);
+    same([true, true, false], array_column($r['checks'], 'missing'));
+    same(['ci.yml', null, null], array_column($r['checks'], 'github'));
+    $p = Release::Plan($root, '0.2.0');
+    ok(in_array("no-such-tool-xd isn't installed here: Rusty won't run", labels($p, 'warn'), true), 'warned: ' . json_encode(labels($p, 'warn')));
+    ok($p['ok'], 'still releasable: ' . json_encode(labels($p, 'error')));
+    $steps = Release::Steps($root, $p, ['c0', 'c1', 'c2'], '', 'Epsilon');
+    same(['Lint'], array_values(array_intersect(array_column($steps, 'label'), ['Rusty', 'Other', 'Lint'])), 'only the runnable check is a step');
 });
 
 test('xepress\'s Config::VERSION is found', function () {

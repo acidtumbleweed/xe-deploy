@@ -143,6 +143,12 @@ final class Release
         if ($o['unreleased'] === 0 && $last !== null && $o['version'] === $last['version'])
             $add('warn', "Nothing new since {$last['name']}", 'The release would be the same code.');
 
+        foreach ($recipe['checks'] as $t)
+            if ($t['missing'])
+                $add('warn', "{$t['argv'][0]} isn't installed here: {$t['label']} won't run",
+                    $t['github'] !== null ? 'GitHub runs `' . implode(' ', array_slice($t['argv'], 0, 2)) . "` in {$t['github']} after the push: look there before telling anyone about the release."
+                        : 'Nothing else runs them, so install it if you want them checked first.');
+
         $repo = $git['github'];
         $workflow = $recipe['workflow'];
         if ($workflow === null)
@@ -213,7 +219,7 @@ final class Release
         $notes = trim(mb_substr(str_replace("\r", '', $notes), 0, self::MAX_NOTES));
         $steps = [];
         foreach ($plan['tests'] as $t)
-            if (in_array($t['id'], $tests, true))
+            if (in_array($t['id'], $tests, true) && empty($t['missing']))
             {
                 $cwd = rtrim("$root/{$t['cwd']}", '/');
                 if (($t['argv'][0] ?? '') === 'composer' && self::NeedsComposerInstall($cwd))

@@ -85,7 +85,14 @@ final class Recipe
             }
         }
         foreach ($checks as $i => &$c)
+        {
             $c['id'] = 'c' . $i;
+            // A check whose program isn't on this computer (no Rust here) can't run: it's offered unticked, and
+            // `github` names a workflow that runs the same command on GitHub, if one does.
+            $prog = (string)($c['argv'][0] ?? '');
+            $c['missing'] = $prog !== '' && !str_contains($prog, '/') && Proc::Which($prog) === null;
+            $c['github'] = $c['missing'] ? self::RunsOnGitHub($root, array_slice($c['argv'], 0, 2)) : null;
+        }
         unset($c);
 
         return [
@@ -299,6 +306,24 @@ final class Recipe
         if ($out === [] && is_file("$root/tests/run.php"))
             $out[] = ['label' => 'Tests (php tests/run.php)', 'argv' => ['php', 'tests/run.php'], 'cwd' => ''];
         return $out;
+    }
+
+    /** The first workflow file whose steps run $words (e.g. `cargo test`), or null. */
+    public static function RunsOnGitHub(string $root, array $words): ?string
+    {
+        $pattern = '/^\s*(-\s*)?run\s*:.*\b' . implode('\s+', array_map(fn($w) => preg_quote((string)$w, '/'), $words)) . '\b/m';
+        $block = '/^\s*(-\s*)?run\s*:\s*[|>].*\R((?:\s{2,}.*\R?)+)/m';
+        foreach (glob("$root/.github/workflows/*.y*ml") ?: [] as $file)
+        {
+            $text = (string)file_get_contents($file);
+            if (preg_match($pattern, $text))
+                return basename($file);
+            if (preg_match_all($block, $text, $m))
+                foreach ($m[2] as $body)
+                    if (preg_match('/\b' . implode('\s+', array_map(fn($w) => preg_quote((string)$w, '/'), $words)) . '\b/', $body))
+                        return basename($file);
+        }
+        return null;
     }
 
     /**

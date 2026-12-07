@@ -104,6 +104,8 @@ version, the first release suggests 0.1.0, and a release only tags and pushes (n
 Opened from the desktop's menu, xe-deploy doesn't get what your shell's start-up files add to the PATH, so it adds the
 usual per-user folders itself when they exist: `~/.local/bin`, Composer's global bin, Rust's `~/.cargo/bin` (or
 `$CARGO_HOME/bin`), `~/go/bin`, `~/.deno/bin` and `~/.bun/bin`. A tool installed anywhere else needs a link in one of them.
+A check whose program isn't on this computer at all (no Rust here) is shown unticked and left out, with a warning that
+names the GitHub workflow that runs the same command after the push, if one does (phpxe-desktop's ci.yml runs `cargo test`).
 
 An `xe-deploy.json` at the project's top changes any of this:
 

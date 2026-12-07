@@ -533,7 +533,7 @@ function openRelease(o) {
   qs('[data-r-notes]').value = o.notes;
   const tests = o.recipe.checks;
   qs('[data-r-tests-box]').hidden = !tests.length;
-  qs('[data-r-tests]').innerHTML = `<div class="tests">${tests.map((t) => `<label><input type="checkbox" value="${h(t.id)}" checked> ${h(t.label)} <code class="small muted">${h(t.argv.join(' '))}</code></label>`).join('')}</div>`;
+  qs('[data-r-tests]').innerHTML = `<div class="tests">${tests.map((t) => `<label${t.missing ? ' class="muted"' : ''}><input type="checkbox" value="${h(t.id)}" ${t.missing ? 'disabled' : 'checked'}> ${h(t.label)} <code class="small muted">${h(t.argv.join(' '))}</code>${t.missing ? ` <span class="small">(${h(t.argv[0])} isn't installed here${t.github ? `; GitHub runs it in ${h(t.github)}` : ''})</span>` : ''}</label>`).join('')}</div>`;
   dlg.hidden = false;
   dlg.dataset.path = o.path;
   plan();
