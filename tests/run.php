@@ -119,6 +119,33 @@ GitHub::$api = function (string $path) use (&$secrets) {
 };
 $jobs = new Jobs("$tmp/jobs");
 
+test('programs started from a desktop menu still find cargo in ~/.cargo/bin', function () use ($tmp, $jobs) {
+    $bin = "$tmp/.cargo/bin";
+    @mkdir($bin, 0755, true);
+    file_put_contents("$bin/cargo", "#!/bin/sh\necho cargo 1.99.0\n");
+    chmod("$bin/cargo", 0755);
+    $old = getenv('PATH');
+    putenv('PATH=/usr/bin:/bin');
+    try
+    {
+        ok(in_array($bin, explode(':', XeDeploy\Proc::Env()['PATH']), true), 'cargo\'s folder is on the PATH');
+        ok(XeDeploy\Proc::Which('cargo') === "$bin/cargo", 'Which finds cargo');
+        $r = XeDeploy\Proc::Run(['cargo', '--version']);
+        ok($r['code'] === 0 && str_contains($r['out'], 'cargo 1.99.0'), 'cargo runs: ' . json_encode($r));
+        $job = $jobs->Start('cargo', [['label' => 'Rust tests', 'argv' => ['cargo', '--version']]]);
+        for ($i = 0; $i < 100 && ($jobs->Get($job)['exit'] ?? null) === null; $i++)
+            usleep(100000);
+        $got = $jobs->Get($job);
+        ok(($got['exit']['code'] ?? null) === 0 && str_contains($got['log'] ?? '', 'cargo 1.99.0'), 'a release step runs cargo: ' . json_encode($got));
+        ok(!in_array("$tmp/go/bin", explode(':', XeDeploy\Proc::Env()['PATH']), true), 'missing folders stay off');
+    }
+    finally
+    {
+        putenv("PATH=$old");
+        unlink("$bin/cargo");
+    }
+});
+
 test('versions compare and bump like semantic versions', function () {
     ok(Version::Compare('0.10.0', '0.9.9') > 0, '0.10 > 0.9');
     ok(Version::Compare('1.0.0-rc.1', '1.0.0') < 0, 'a pre-release comes first');

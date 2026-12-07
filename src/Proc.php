@@ -4,8 +4,10 @@ namespace XeDeploy;
 
 /**
  * Running programs: always an argument list (never a shell string), in an environment without this app's own
- * PHPXE_* variables (so an app started from here doesn't think it's xe-developer), with ~/.local/bin and Composer's
- * global bin on the PATH (a window started from the desktop's menu often has a short PATH).
+ * PHPXE_* variables (so an app started from here doesn't think it's xe-developer), with ~/.local/bin, Composer's
+ * global bin and the per-user toolchains that exist (Rust's ~/.cargo/bin or $CARGO_HOME/bin, Go's ~/go/bin, Deno, Bun)
+ * on the PATH: a window started from the desktop's menu has the session's short PATH, without what ~/.bashrc or
+ * ~/.profile add, so `cargo` wasn't found there although it worked in a terminal.
  */
 final class Proc
 {
@@ -19,6 +21,14 @@ final class Proc
         $home = rtrim((string)($env['HOME'] ?? getenv('HOME')), '/');
         $path = array_filter(explode(':', (string)($env['PATH'] ?? '/usr/local/bin:/usr/bin:/bin')));
         $extraDirs = $home === '' ? [] : ["$home/.local/bin", "$home/.config/composer/vendor/bin", "$home/.composer/vendor/bin"];
+        $tools = [];
+        if (($cargo = rtrim((string)($env['CARGO_HOME'] ?? ''), '/')) !== '')
+            $tools[] = "$cargo/bin";
+        if ($home !== '')
+            array_push($tools, "$home/.cargo/bin", "$home/go/bin", "$home/.deno/bin", "$home/.bun/bin");
+        foreach ($tools as $dir)
+            if (is_dir($dir))
+                $extraDirs[] = $dir;
         foreach ([...$extraDirs, '/usr/local/bin', '/usr/bin', '/bin'] as $dir)
             if (!in_array($dir, $path, true))
                 $path[] = $dir;
@@ -85,12 +95,15 @@ final class Proc
         return $php !== null ? [$php] : self::PhpArgv();
     }
 
-    /** The full path of a program on the PATH above, or null. */
-    public static function Which(string $name): ?string
+    /**
+     * The full path of a program on the PATH above (or $path), or null. Programs are started by this full path:
+     * proc_open looks a bare name up on xe-deploy's own PATH, not the one it hands the program.
+     */
+    public static function Which(string $name, ?string $path = null): ?string
     {
         if (str_contains($name, '/'))
             return is_file($name) && is_executable($name) ? $name : null;
-        foreach (explode(':', self::Env()['PATH']) as $dir)
+        foreach (explode(':', $path ?? self::Env()['PATH']) as $dir)
             if ($dir !== '' && is_file("$dir/$name") && is_executable("$dir/$name"))
                 return "$dir/$name";
         return null;
@@ -104,7 +117,10 @@ final class Proc
     public static function Run(array $argv, ?string $cwd = null, int $timeout = 60, array $env = [], ?string $input = null): array
     {
         $spec = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['redirect', 1]];
-        $p = @proc_open($argv, $spec, $pipes, $cwd, self::Env($env));
+        $vars = self::Env($env);
+        if ($argv !== [] && ($full = self::Which((string)$argv[0], $vars['PATH'])) !== null)
+            $argv[0] = $full;
+        $p = @proc_open($argv, $spec, $pipes, $cwd, $vars);
         if (!is_resource($p))
             return ['code' => 127, 'out' => "Couldn't start {$argv[0]}.", 'timedOut' => false];
         if ($input !== null)

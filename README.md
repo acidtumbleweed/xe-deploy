@@ -101,6 +101,10 @@ like phpxe, whose version Packagist reads from the tags) **the tag is the versio
 version, the first release suggests 0.1.0, and a release only tags and pushes (no version commit). The checks are the project's
 `composer test`, `cargo test`, `npm test`, or `php tests/run.php`. Releases are tagged `v<version>`.
 
+Opened from the desktop's menu, xe-deploy doesn't get what your shell's start-up files add to the PATH, so it adds the
+usual per-user folders itself when they exist: `~/.local/bin`, Composer's global bin, Rust's `~/.cargo/bin` (or
+`$CARGO_HOME/bin`), `~/go/bin`, `~/.deno/bin` and `~/.bun/bin`. A tool installed anywhere else needs a link in one of them.
+
 An `xe-deploy.json` at the project's top changes any of this:
 
 ```json

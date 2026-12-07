@@ -5,7 +5,9 @@ A phpxe-desktop app that follows projects and releases them (README.md has what 
 of its own: settings.json in its data folder.
 
 - **Security**: POSTs need header `X-Xe-Deploy: 1` and a local Host; every path must be on `Projects::List()` (`Known`).
-  Programs are argv lists (`Proc::Run`, job steps), never a shell. The only text from people that reaches a program is
+  Programs are argv lists (`Proc::Run`, job steps), never a shell, started by their full path on `Proc::Env()`'s PATH
+  (which adds ~/.cargo/bin and the other per-user tool folders that exist; proc_open would look a bare name up on our
+  own short PATH: "Couldn't start cargo" from the desktop menu). The only text from people that reaches a program is
   the release notes (an argument to `git tag -m` / `gh release`).
 - **Projects** = xe-developer's `projects` table (its SQLite beside our data folder, `Projects::XeDeveloperDb`, read
   with `SQLite3` read-only + `PRAGMA query_only`: never write it; not PDO, the bundled bulk PHP has no pdo_sqlite) + setting `projects`; removing one of xe-developer's = setting `hidden`.

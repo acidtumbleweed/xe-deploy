@@ -43,7 +43,16 @@ foreach ($steps as $i => $step)
         exit(1);
     }
     $io = [0 => ['file', '/dev/null', 'r'], 1 => ['file', $log, 'a'], 2 => ['file', $log, 'a']];
-    $p = @proc_open($step['argv'], $io, $pipes, $cwd, $spec['env'] ?? null);
+    // Started by its full path on the job's PATH (proc_open would look a bare name up on our own, shorter PATH).
+    $argvStep = $step['argv'];
+    if (!str_contains($argvStep[0], '/'))
+        foreach (explode(':', (string)($spec['env']['PATH'] ?? getenv('PATH'))) as $dir)
+            if ($dir !== '' && is_file("$dir/{$argvStep[0]}") && is_executable("$dir/{$argvStep[0]}"))
+            {
+                $argvStep[0] = "$dir/{$argvStep[0]}";
+                break;
+            }
+    $p = @proc_open($argvStep, $io, $pipes, $cwd, $spec['env'] ?? null);
     if (!is_resource($p))
     {
         file_put_contents($log, "Couldn't start {$step['argv'][0]}: is it installed?\n", FILE_APPEND);
