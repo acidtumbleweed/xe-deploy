@@ -26,6 +26,9 @@ GitHub's [`gh`](https://cli.github.com/) signed in (`gh auth login`).
   pushed or not pulled, and its last commit.
 - **A project**: the commits that would go into the next release, what's uncommitted, how it's released (below), its
   GitHub releases (with their files and download counts) and its GitHub Actions builds.
+- **A "To push" widget** on **xe-widget**'s board (when xe-widget runs and you allowed xe-deploy there): the projects
+  with commits not on their remote, a branch with no upstream, or uncommitted changes, the most first; "Everything is
+  pushed" when there's nothing. It's sent each time the project list changes; a click on it opens xe-deploy.
 
 xe-developer opens a project here with its 🚀 Release button (it runs `xe-deploy <folder>`).
 

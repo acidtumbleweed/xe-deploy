@@ -38,6 +38,9 @@ of its own: settings.json in its data folder.
   Tests: `$keyFile`, `$mounts`, `$root`, `$gh`, `$vault`; the test also signs/verifies with the real phpxe-desktop when present.
 - **Releases are signed and packed**: Plan() errors on a missing PHPXE_SIGNING_KEY secret and on build.protect ≠ pack;
   bin/release.sh refuses both on GitHub Actions.
+- **Widget** = `Widget` ("To push" on xe-widget's board; client = lib/XeWidget.php, copied from xe-widget's
+  client/): `Update()` from GET /api/projects in desktop mode only, sent only when the content hash changed
+  (cache `widget.sha1`), every project string escaped, never throws. Keep the copy in step with xe-widget.
 - Opening a folder: `install.openUrl` = `/open?path={path}`, so `xe-deploy <folder>` (xe-developer's Release button)
   opens it; the page adds it with a POST (a GET never changes anything).
 - Tests (must stay green): `composer test` (tests/run.php: real git repositories with bare origins mapped from

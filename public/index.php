@@ -28,6 +28,7 @@ use XeDeploy\Projects;
 use XeDeploy\Recipe;
 use XeDeploy\Release;
 use XeDeploy\Settings;
+use XeDeploy\Widget;
 
 require __DIR__ . '/../vendor/autoload.php';
 
@@ -40,6 +41,7 @@ $cacheDir = $desktop ? Desktop::CacheDir() : (getenv('XEDEPLOY_CACHE') ?: __DIR_
 $settings = new Settings("$dataDir/settings.json");
 // The drive vault every xe app shares, through xe-agent (its client, copied from xe-agent, in lib/).
 require_once __DIR__ . '/../lib/XeAgent.php';
+require_once __DIR__ . '/../lib/XeWidget.php';
 Keys::$vault = fn() => \XeAgent\Client\XeAgent::Connect('com.acidtumbleweed.xedeploy', 'xe-deploy', [], "$dataDir/xe-agent.key",
     'Keeps your signing keys in the drive vault.');
 $xeDevDb = getenv('XEDEPLOY_XEDEV_DB') ?: ($desktop ? Projects::XeDeveloperDb($dataDir) : null);
@@ -273,11 +275,15 @@ if ($path === '/api/projects')
                 'version' => $o['version'], 'lastTag' => $o['git']['lastTag']['name'] ?? null, 'unreleased' => $o['unreleased'],
                 'changed' => $o['git']['changedCount'], 'ahead' => $o['git']['ahead'], 'behind' => $o['git']['behind'],
                 'branch' => $o['git']['branch'], 'github' => $o['git']['github'], 'pendingVersion' => $o['pendingVersion'],
-                'lastCommit' => $o['git']['lastCommit'],
+                'lastCommit' => $o['git']['lastCommit'], 'upstream' => $o['git']['upstream'] !== null,
             ];
         }
         $out[] = $p;
     }
+    // Our "To push" widget on xe-widget's board, when it runs (sent only when it changed; never breaks the page).
+    if ($desktop)
+        Widget::Update($out, "$cacheDir/widget.sha1", fn() => \XeWidget\Client\XeWidget::Connect('com.acidtumbleweed.xedeploy', 'xe-deploy',
+            Widget::DECLARED, "$dataDir/xe-widget.key", 'Shows which projects have work to push.'));
     json_out(['projects' => $out, 'xeDeveloper' => $xeDevDb !== null && is_file((string)$xeDevDb), 'gh' => GitHub::SignedIn() ? GitHub::User() : null]);
 }
 

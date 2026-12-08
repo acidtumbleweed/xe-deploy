@@ -5,7 +5,7 @@
 
 require __DIR__ . '/../vendor/autoload.php';
 
-use XeDeploy\{GitHub, Git, Jobs, Keys, Projects, Recipe, Release, Settings, Version};
+use XeDeploy\{GitHub, Git, Jobs, Keys, Projects, Recipe, Release, Settings, Version, Widget};
 
 $tmp = sys_get_temp_dir() . '/xe-deploy-tests-' . getmypid();
 @mkdir($tmp, 0700, true);
@@ -672,6 +672,31 @@ test('keys in the drive vault: saved, made there, put back, copied, and the back
     Keys::$vault = null;
     Keys::ForgetAgent();
     Keys::$keyFile = null;
+});
+
+test('the To push widget: what waits, escaped, sent only when it changed, never breaks', function () use ($tmp) {
+    $rows = [
+        ['name' => 'clean', 'path' => '/a', 'ahead' => 0, 'changed' => 0, 'branch' => 'main', 'upstream' => true, 'lastCommit' => ['x']],
+        ['name' => '<b>evil</b>', 'path' => '/b', 'ahead' => 2, 'changed' => 1, 'branch' => 'main', 'upstream' => true, 'lastCommit' => ['x']],
+        ['name' => 'new', 'path' => '/c', 'ahead' => 0, 'changed' => 0, 'branch' => 'dev', 'upstream' => false, 'lastCommit' => ['x']],
+        ['name' => 'nogit', 'path' => '/d'],
+    ];
+    $w = Widget::Waiting($rows);
+    same(['<b>evil</b>', 'new'], array_column($w, 'name'));
+    same('2 commits + 1 changed file', $w[0]['why']);
+    $c = Widget::Content($w);
+    ok(str_contains($c['html'], '&lt;b&gt;evil&lt;/b&gt;') && !str_contains($c['html'], '<b>evil'), 'escaped');
+    ok(str_contains($c['html'], '2 projects to push'), 'header');
+    ok(str_contains(Widget::Content([])['html'], 'Everything is pushed'), 'all pushed');
+
+    $board = new class { public array $sent = []; public function Send(string $n, array $c): void { $this->sent[] = $n; } };
+    $stamp = "$tmp/widget.sha1";
+    same(false, Widget::Update($rows, $stamp, fn() => null), 'xe-widget not running');
+    same(true, Widget::Update($rows, $stamp, fn() => $board));
+    same(false, Widget::Update($rows, $stamp, fn() => $board), 'unchanged: not sent again');
+    same(['unpushed'], $board->sent);
+    same(false, Widget::Update(array_slice($rows, 0, 1), $stamp, fn() => throw new \RuntimeException('down')), 'an error never escapes');
+    same(true, Widget::Update(array_slice($rows, 0, 1), $stamp, fn() => $board));
 });
 
 exec('rm -rf ' . escapeshellarg($tmp));
