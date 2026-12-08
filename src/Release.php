@@ -246,7 +246,7 @@ final class Release
         ];
         if ($createIn !== null && GitHub::SignedIn())
             $steps[] = ['label' => "GitHub release $tag", 'argv' => ['gh', 'release', 'create', $tag, '-R', $createIn, '--verify-tag', '--title', "$name $tag",
-                ...($notes !== '' ? ['--notes', $notes] : ['--generate-notes'])], 'cwd' => $root];
+                ...(trim($notes) !== '' ? ['--notes', self::Marked($notes)] : ['--generate-notes'])], 'cwd' => $root];
         return $steps;
     }
 
@@ -296,9 +296,21 @@ final class Release
         return $done;
     }
 
+    /** Around the notes in a release's text: xe-market shows what's between them as the version's changes. */
+    public const NOTES_START = '<!-- changes -->';
+    public const NOTES_END = '<!-- /changes -->';
+
+    /** $notes marked for xe-market ('' stays ''). */
+    public static function Marked(string $notes): string
+    {
+        $notes = trim($notes);
+        return $notes === '' ? '' : self::NOTES_START . "\n" . $notes . "\n" . self::NOTES_END;
+    }
+
     /**
      * Puts $notes at the top of the GitHub release's text (the workflow writes its own: download help and the
-     * generated list of changes). Needs gh. Returns false when the release isn't there yet.
+     * generated list of changes), marked (`Marked`) so xe-market shows them as the version's changes. Needs gh.
+     * Returns false when the release isn't there yet.
      */
     public static function AddNotes(string $repo, string $tag, string $notes): bool
     {
@@ -309,9 +321,9 @@ final class Release
         if ($r['code'] !== 0)
             return false;
         $body = (string)(json_decode($r['out'], true)['body'] ?? '');
-        if (str_contains($body, $notes))
+        if (str_contains($body, self::NOTES_START))
             return true;
-        $e = Proc::Run(['gh', 'release', 'edit', $tag, '-R', $repo, '--notes', $notes . "\n\n" . $body], null, 30);
+        $e = Proc::Run(['gh', 'release', 'edit', $tag, '-R', $repo, '--notes', self::Marked($notes) . "\n\n" . $body], null, 30);
         return $e['code'] === 0;
     }
 

@@ -50,7 +50,8 @@ changing nothing but a `git fetch`:
 
 From there GitHub's workflow builds the release. xe-deploy follows the build until the release appears, then puts your
 notes at the top of it. A project without a tag workflow gets a GitHub release made by `gh release create` (notes,
-no files).
+no files). The notes are marked (`<!-- changes -->` … `<!-- /changes -->`, invisible on GitHub) so xe-market shows
+them as that version's changes.
 
 If something fails before the push, nothing reached GitHub: **Undo it here** deletes the tag and takes back the release
 commit (and only that commit). If the push itself failed (offline, signed out), **Push again**. A tag that's on GitHub

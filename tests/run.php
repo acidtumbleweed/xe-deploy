@@ -410,6 +410,11 @@ test('a push that fails can be undone, or pushed again', function () use ($jobs)
     same(false, Release::State($root, 'v0.2.0', $start)['canUndo'], 'pushed: no undo');
 });
 
+test('Release notes are marked for xe-market (it shows them as the version\'s changes)', function () {
+    same("<!-- changes -->\n- Fixed saving\n<!-- /changes -->", Release::Marked("  - Fixed saving\n"));
+    same('', Release::Marked(" \n"), 'no notes, no marks');
+});
+
 test('undo only takes back the release\'s own commit', function () use ($jobs) {
     $root = project('lambda');
     $start = Release::Plan($root, '0.2.0')['head'];

@@ -19,7 +19,7 @@ of its own: settings.json in its data folder.
   `Recipe::RunsOnGitHub`): offered unticked, a `warn` in Plan(), never a step. A missing tool is no reason to block a release.
 - **Release** = `Plan()` (fetches, changes nothing; `error` blocks, `warn` doesn't) → `Steps()` (a `Jobs` job:
   checks, bin/step.php bump, commit only `Files()`, annotated tag, push branch then tag, `gh release create` only
-  without a workflow). `State()/Undo()` never touch a tag that's on GitHub or one that can't be checked, and undo only
+  without a workflow). Notes on GitHub go through `Marked()` (xe-market's `Market::ReleaseNotes` reads between the marks). `State()/Undo()` never touch a tag that's on GitHub or one that can't be checked, and undo only
   a "Release <tag>" commit sitting straight on the job's `startHead`. Keep those rules.
 - **Our own scripts** (bin/job.php, bin/step.php) start with `Proc::Script()`: the built app keeps its code in a phar
   (`build.protect` pack), which PHP can't run as a script file; never `[PHP_BINARY, $file]`.
