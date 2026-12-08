@@ -674,6 +674,11 @@ test('keys in the drive vault: saved, made there, put back, copied, and the back
     Keys::$keyFile = null;
 });
 
+test('the manifest offers xe-widget the same widgets the hello declares', function () {
+    $m = json_decode(file_get_contents(__DIR__ . '/../phpxe-desktop.json'), true);
+    same(Widget::DECLARED, $m['offers']['com.acidtumbleweed.xewidget']['widgets'] ?? null, 'phpxe-desktop.json offers');
+});
+
 test('the To push widget: what waits, escaped, sent only when it changed, never breaks', function () use ($tmp) {
     $rows = [
         ['name' => 'clean', 'path' => '/a', 'ahead' => 0, 'changed' => 0, 'branch' => 'main', 'upstream' => true, 'lastCommit' => ['x']],

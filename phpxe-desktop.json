@@ -34,5 +34,13 @@
         "prompt": true,
         "categories": ["Development"],
         "openUrl": "/open?path={path}"
+    },
+    "offers": {
+        "com.acidtumbleweed.xewidget": {
+            "description": "Shows which projects have work to push.",
+            "widgets": [
+                {"name": "unpushed", "label": "To push", "kind": "html", "sizes": ["2x2", "2x1", "3x2", "1x1"], "description": "Projects with commits or changes that aren't pushed yet."}
+            ]
+        }
     }
 }
