@@ -51,6 +51,7 @@ fi
 builds=${BUILDS:-$(php -r '$c = is_file("xe-deploy.json") ? json_decode(file_get_contents("xe-deploy.json"), true) : null; echo implode(" ", is_array($c["builds"] ?? null) ? $c["builds"] : ["bundled", "fetched", "system"]);')}
 # Fetched files need a phpxe-desktop that makes them (0.5.21 and later).
 have=$("$tool" version | sed -n 's/^phpxe-desktop \([0-9][0-9.]*\).*/\1/p')
+console=$(php -r 'echo json_decode(file_get_contents("phpxe-desktop.json"), true)["kind"] ?? "window";')
 fetched_ok() { [ "$(printf '%s\n' 0.5.21 "$have" | sort -V | head -1)" = 0.5.21 ]; }
 
 mkdir -p dist/release
@@ -60,6 +61,10 @@ for kind in $builds; do
         fetched|system) out="dist/release/$command-$kind-linux-$arch" ;;
         *) echo "Unknown kind of file \"$kind\" (bundled, fetched or system)." >&2; exit 1 ;;
     esac
+    if [ "$kind" = fetched ] && [ "$console" = console ]; then
+        echo "Skipping the fetched file: console apps carry their PHP or use the computer's."
+        continue
+    fi
     if [ "$kind" = fetched ] && ! fetched_ok; then
         echo "Skipping the fetched file: phpxe-desktop $have doesn't make them (0.5.21 and later do)."
         continue
