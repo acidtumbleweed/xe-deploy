@@ -137,3 +137,9 @@ PHP_CLI_SERVER_WORKERS=4 php -S 127.0.0.1:8180 -t public
 In a browser it keeps its data in `storage/`; `XEDEPLOY_XEDEV_DB` points it at an xe-developer database. Releases of
 xe-deploy itself are built by `.github/workflows/release.yml` on a pushed `v<version>` tag (`bin/release.sh`, signed
 with the repository secret `PHPXE_SIGNING_KEY`), so xe-deploy can release itself.
+
+`bin/release.sh` (copied into each app) makes one file per kind of build, each with its `.sha256` and `.sig`:
+`<command>-linux-<arch>` (PHP inside), `<command>-fetched-linux-<arch>` (the app alone; phpxe-desktop fetches a
+shared static PHP from phpxe-runtimes the first time, 0.5.21 or newer) and `<command>-system-linux-<arch>` (the
+computer's own PHP). `"builds": ["bundled", "fetched"]` in a project's xe-deploy.json (or env `BUILDS`) limits them;
+xe-market lists the kinds a release offers and lets people pick, or switch an installed app.

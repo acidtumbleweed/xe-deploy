@@ -244,6 +244,20 @@ test('the plan finds what stands in the way', function () {
     sh(['git', 'commit', '-qam', 'Strip only'], $root);
     ok(in_array('The code isn\'t packed (build.protect "strip")', labels(Release::Plan($root, '0.2.0'), 'error'), true), 'unpacked stops it');
     sh(['git', 'reset', '-q', '--hard', 'HEAD~1'], $root);
+    @mkdir("$root/bin");
+    file_put_contents("$root/bin/release.sh", "#!/bin/bash\nout=dist/\$cmd-linux-\$arch\n");
+    file_put_contents("$root/xe-deploy.json", json_encode(['builds' => ['bundled', 'shared']]));
+    sh(['git', 'add', '-A'], $root);
+    sh(['git', 'commit', '-qm', 'Old release script'], $root);
+    $p = Release::Plan($root, '0.2.0');
+    ok(in_array('bin/release.sh makes only the file with PHP inside', labels($p, 'warn'), true), 'an old single-kind release.sh is pointed out');
+    ok(in_array('Unknown kind in xe-deploy.json "builds": shared', labels($p, 'error'), true), 'an unknown kind of build stops it');
+    file_put_contents("$root/bin/release.sh", "#!/bin/bash\nout=dist/\$cmd-fetched-linux-\$arch\n");
+    file_put_contents("$root/xe-deploy.json", json_encode(['builds' => ['bundled', 'fetched']]));
+    sh(['git', 'commit', '-qam', 'New release script'], $root);
+    $p = Release::Plan($root, '0.2.0');
+    ok(!in_array('bin/release.sh makes only the file with PHP inside', labels($p, 'warn'), true) && !array_filter(labels($p, 'error'), fn($l) => str_starts_with($l, 'Unknown kind')), 'a release.sh making every kind is fine');
+    sh(['git', 'reset', '-q', '--hard', 'HEAD~2'], $root);
 
     ok(in_array("0.1.0 isn't newer than the last release", labels(Release::Plan($root, '0.1.0'), 'error'), true), 'not newer');
     ok(in_array("1.2 isn't a version number", labels(Release::Plan($root, '1.2'), 'error'), true), 'not a version');

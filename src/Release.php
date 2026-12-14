@@ -175,6 +175,14 @@ final class Release
         if ($protect !== null && $workflow !== null)
             $add($protect === 'pack' ? 'ok' : 'error', $protect === 'pack' ? 'The code is packed' : "The code isn't packed (build.protect \"$protect\")",
                 $protect === 'pack' ? 'One compressed phar: no PHP source is unpacked on people\'s computers.' : 'Releases carry their code packed: set "build": { "protect": "pack" } in phpxe-desktop.json (xe-market\'s default list installs nothing else).');
+        $script = "$root/bin/release.sh";
+        if ($workflow !== null && is_file($script) && !str_contains((string)file_get_contents($script), '-fetched-linux-'))
+            $add('warn', 'bin/release.sh makes only the file with PHP inside',
+                'Copy xe-deploy\'s bin/release.sh to make the fetched and system files too (smaller; xe-market lets people choose).');
+        $config = is_file("$root/" . Recipe::CONFIG) ? json_decode((string)file_get_contents("$root/" . Recipe::CONFIG), true) : null;
+        foreach (is_array($config['builds'] ?? null) ? $config['builds'] : [] as $kind)
+            if (!in_array($kind, ['bundled', 'fetched', 'system'], true))
+                $add('error', 'Unknown kind in ' . Recipe::CONFIG . ' "builds": ' . (is_string($kind) ? $kind : json_encode($kind)), 'Each is bundled, fetched or system.');
         if (!GitHub::SignedIn())
             $add('warn', 'gh isn\'t signed in', 'Releases still work (git pushes with your own login), but xe-deploy can\'t see private repositories\' builds or add your notes to the release.');
 

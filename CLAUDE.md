@@ -38,6 +38,9 @@ of its own: settings.json in its data folder.
   Tests: `$keyFile`, `$mounts`, `$root`, `$gh`, `$vault`; the test also signs/verifies with the real phpxe-desktop when present.
 - **Releases are signed and packed**: Plan() errors on a missing PHPXE_SIGNING_KEY secret and on build.protect ≠ pack;
   bin/release.sh refuses both on GitHub Actions.
+- **Every kind of build**: bin/release.sh (the copy apps share) makes bundled `<cmd>-linux-<arch>`, fetched
+  `<cmd>-fetched-linux-<arch>` (skipped when phpxe-desktop is older than 0.5.21) and system `<cmd>-system-linux-<arch>`,
+  each with .sha256/.sig; xe-deploy.json `builds` (or env BUILDS) picks them. xe-market's listing `builds` names them.
 - **Widget** = `Widget` ("To push" on xe-widget's board; client = lib/XeWidget.php, copied from xe-widget's
   client/): `Update()` from GET /api/projects in desktop mode only, sent only when the content hash changed
   (cache `widget.sha1`), every project string escaped, never throws. Keep the copy in step with xe-widget.
