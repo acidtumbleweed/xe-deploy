@@ -143,3 +143,19 @@ details > summary { cursor: pointer; color: var(--muted); margin: 6px 0; }
 .keys-json { background: var(--raise); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin: 8px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .drives li { align-items: flex-start; }
 .drives .actions { justify-content: flex-end; }
+
+/* Releasing several projects at once */
+.dialog.wide { width: min(920px, 100%); }
+.tests-all { display: flex; gap: 8px; align-items: center; }
+.brow { border: 1px solid var(--line); border-radius: 8px; margin-bottom: 8px; background: var(--raise); }
+.brow.off { opacity: 0.6; }
+.brow-head { display: flex; gap: 10px; align-items: center; padding: 8px 12px; flex-wrap: wrap; }
+.brow-head h3 { margin: 0; }
+.brow-name { flex: 1; min-width: 160px; display: flex; flex-direction: column; }
+.brow-version { display: flex; gap: 6px; align-items: center; }
+.brow-version select { max-width: 240px; }
+.brow-status { min-width: 130px; }
+.brow-body { padding: 0 12px 12px; display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--line); padding-top: 10px; }
+.brow-body textarea { width: 100%; box-sizing: border-box; font-family: inherit; }
+.batch-items li { align-items: center; }
+.batch-items .mark { width: 18px; text-align: center; flex: none; }

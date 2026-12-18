@@ -21,7 +21,15 @@ of its own: settings.json in its data folder.
   checks, bin/step.php bump, commit only `Files()`, annotated tag, push branch then tag, `gh release create` only
   without a workflow). Notes on GitHub go through `Marked()` (xe-market's `Market::ReleaseNotes` reads between the marks). `State()/Undo()` never touch a tag that's on GitHub or one that can't be checked, and undo only
   a "Release <tag>" commit sitting straight on the job's `startHead`. Keep those rules.
-- **Our own scripts** (bin/job.php, bin/step.php) start with `Proc::Script()`: the built app keeps its code in a phar
+- **Several at once** = `Batch` (src/Batch.php, bin/batch.php): `Plans()` = one `Git::FetchMany` (every project at
+  once) then `Release::Plan(..., fetch: false)` each; `Start()` plans again, `Jobs::Queue`s an ordinary release job per
+  project (meta `batch` = its id; state `queued` until it runs, `Jobs::Drop` takes one back) and spawns the runner
+  (`Jobs::Spawn`, setsid), which runs them one after another with bin/job.php in its own session and goes on after a
+  failure; batch-<id>.json/.pid/.exit beside the jobs, `Get()` adds each job's state and current step. `Stop()` kills
+  the runner's group (`Jobs::Kill`: the group, else the pid), marks the running release stopped (`Jobs::MarkStopped`),
+  drops the waiting ones. One batch at a time; a project with a release running or queued is refused. GET /api/batch,
+  POST /api/batch/plan|release|stop; the dialog `[data-batch]` + `followBatch()` on the All projects page (deploy.js).
+- **Our own scripts** (bin/job.php, bin/step.php, bin/batch.php) start with `Proc::Script()`: the built app keeps its code in a phar
   (`build.protect` pack), which PHP can't run as a script file; never `[PHP_BINARY, $file]`.
 - **GitHub** = `GitHub` (`gh api` when signed in, else the public API through `Http`; answers cached `FRESH` seconds in
   the cache folder; `$problem` says why nothing came back, e.g. the signed-out rate limit). Tests set `GitHub::$api`.

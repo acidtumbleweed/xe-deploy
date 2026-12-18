@@ -60,6 +60,16 @@ If something fails before the push, nothing reached GitHub: **Undo it here** del
 commit (and only that commit). If the push itself failed (offline, signed out), **Push again**. A tag that's on GitHub
 is never taken back: release the next version instead.
 
+### Several at once
+
+After a change that touches every app (a new phpxe, say), **🚀 Release several…** on the All projects page lists every
+project with something new, each ticked, with its suggested version and the same checks as above (every project is
+fetched at once). Untick the ones to leave out, change a version, open a row to edit its notes, and **Release N
+projects**. They're released one after another, each exactly like a single release (its own job: the project's page
+shows it, with Undo and Push again if it stopped); a failing one doesn't stop the next. The box on the All projects
+page follows them, then each one's build on GitHub until its release appears. **Stop** ends the release it's on and
+leaves the rest unreleased.
+
 ## Signing keys
 
 **🔑 Signing keys** (in the sidebar) looks after the keys releases are signed with (phpxe-desktop's README "Signing"

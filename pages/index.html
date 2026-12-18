@@ -48,6 +48,27 @@
         </div>
     </div>
 
+    <div class="modal" data-batch hidden>
+        <div class="dialog wide" role="dialog" aria-modal="true" aria-labelledby="batch-title">
+            <header>
+                <h2 id="batch-title">Release several projects</h2>
+                <button type="button" class="close" data-b-close aria-label="Close">✕</button>
+            </header>
+            <div class="dialog-body">
+                <p class="muted" data-b-intro>Every project with something new is ticked. Untick the ones to leave out, pick each one's version,
+                    and open a row to change its notes. They're released one after another; one that fails doesn't stop the rest.</p>
+                <div data-b-rows><p class="muted">Checking every project (and fetching from GitHub)…</p></div>
+                <label class="tests-all"><input type="checkbox" data-b-tests checked> Run each project's checks (its tests) first</label>
+            </div>
+            <footer>
+                <span class="small muted" data-b-summary></span>
+                <button type="button" class="link" data-b-recheck>check again</button>
+                <button type="button" data-b-cancel>Cancel</button>
+                <button type="button" class="primary" data-b-go disabled>Release</button>
+            </footer>
+        </div>
+    </div>
+
     <div class="toast" data-toast hidden></div>
 </div>
 </layout>

@@ -20,6 +20,56 @@ final class Git
         return $r['code'] === 0 ? rtrim($r['out'], "\n") : null;
     }
 
+    /**
+     * `git fetch --tags --prune origin` in every folder at once (a batch plans ten projects in the time of one).
+     * @return array<string, bool> per folder, whether the fetch worked
+     */
+    public static function FetchMany(array $roots, int $timeout = 60): array
+    {
+        $procs = [];
+        $out = [];
+        $argv = ['git', '-c', 'color.ui=false', 'fetch', '--tags', '--prune', 'origin'];
+        $env = Proc::Env(self::ENV);
+        if (($git = Proc::Which('git', $env['PATH'])) !== null)
+            $argv[0] = $git;
+        $io = [0 => ['file', '/dev/null', 'r'], 1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']];
+        foreach (array_unique($roots) as $root)
+        {
+            $p = is_dir($root) ? @proc_open($argv, $io, $pipes, $root, $env) : false;
+            if (is_resource($p))
+                $procs[$root] = $p;
+            else
+                $out[$root] = false;
+        }
+        $end = microtime(true) + $timeout;
+        while ($procs)
+        {
+            foreach ($procs as $root => $p)
+            {
+                $st = proc_get_status($p);
+                if (!$st['running'])
+                {
+                    $out[$root] = $st['exitcode'] === 0;
+                    proc_close($p);
+                    unset($procs[$root]);
+                }
+            }
+            if ($procs && microtime(true) > $end)
+            {
+                foreach ($procs as $root => $p)
+                {
+                    proc_terminate($p);
+                    proc_close($p);
+                    $out[$root] = false;
+                }
+                break;
+            }
+            if ($procs)
+                usleep(50000);
+        }
+        return $out;
+    }
+
     public static function Available(): bool
     {
         return Proc::Which('git') !== null;

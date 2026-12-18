@@ -5,7 +5,7 @@
 
 require __DIR__ . '/../vendor/autoload.php';
 
-use XeDeploy\{GitHub, Git, Jobs, Keys, Projects, Recipe, Release, Settings, Version, Widget};
+use XeDeploy\{Batch, GitHub, Git, Jobs, Keys, Projects, Recipe, Release, Settings, Version, Widget};
 
 $tmp = sys_get_temp_dir() . '/xe-deploy-tests-' . getmypid();
 @mkdir($tmp, 0700, true);
@@ -422,6 +422,107 @@ test('a push that fails can be undone, or pushed again', function () use ($jobs)
     same('ok', $job['state'], $job['log']);
     same(true, Git::RemoteTag($root, 'v0.2.0'));
     same(false, Release::State($root, 'v0.2.0', $start)['canUndo'], 'pushed: no undo');
+});
+
+/** Waits for a batch to end (the real runner, bin/batch.php) and returns it. */
+function waitBatch(Batch $batches, string $id, int $seconds = 90): array
+{
+    for ($i = 0; $i < $seconds * 10; $i++)
+    {
+        $b = $batches->Get($id);
+        if ($b['state'] !== 'running')
+            return $b;
+        usleep(100000);
+    }
+    throw new \RuntimeException('The batch never finished: ' . json_encode($batches->Get($id)));
+}
+
+test('a queued job waits, and can be taken back', function () use ($jobs) {
+    $id = $jobs->Queue('waiting', [['label' => 'x', 'argv' => ['true']]], ['kind' => 'release', 'project' => '/nowhere']);
+    same('queued', $jobs->Get($id)['state']);
+    same('queued', $jobs->Running('release', '/nowhere') === null ? 'queued' : 'running', 'Running() doesn\'t count a queued job');
+    ok($jobs->Drop($id), 'dropped');
+    same(null, $jobs->Get($id));
+});
+
+test('a batch plans every project at once, and refuses one that isn\'t ready', function () use ($jobs) {
+    $batches = new Batch($jobs);
+    $a = project('batch-a');
+    $b = project('batch-b');
+    file_put_contents("$b/README.md", "# changed\n");
+    $plans = Batch::Plans([['path' => $a], ['path' => $b, 'version' => '1.0.0']]);
+    same(['batch-a', 'batch-b'], array_column($plans, 'name'));
+    same(['0.1.1', '1.0.0'], array_column($plans, 'version'), 'the suggested version, or the one asked for');
+    same([true, false], array_map(fn($p) => $p['plan']['ok'], $plans));
+    same('- Add a README', $plans[0]['plan']['notes']);
+    try
+    {
+        $batches->Start([['path' => $a, 'version' => '0.2.0'], ['path' => $b, 'version' => '1.0.0']]);
+        ok(false, 'should refuse');
+    }
+    catch (\InvalidArgumentException $e)
+    {
+        ok(str_contains($e->getMessage(), 'batch-b: 1 uncommitted change'), 'names the project and why: ' . $e->getMessage());
+    }
+    same([], array_filter($jobs->List($a, 60), fn($j) => $j['state'] === 'queued'), 'nothing was queued');
+    sh(['git', 'checkout', '--', 'README.md'], $b);
+});
+
+test('a batch releases one project after another, and a failure doesn\'t stop the next', function () use ($jobs, $tmp) {
+    $batches = new Batch($jobs);
+    $bad = project('batch-bad', ['tests/ok.php' => "<?php echo \"nope\\n\"; exit(1);\n"]);
+    $good = project('batch-good');
+    $id = $batches->Start([
+        ['path' => $bad, 'version' => '0.2.0'],
+        ['path' => $good, 'version' => '0.3.0', 'notes' => '- Shiny', 'tests' => ['c0']],
+    ]);
+    $b = $batches->Get($id);
+    same('Release 2 projects', $b['title']);
+    same(['batch-bad', 'batch-good'], array_column($b['items'], 'name'));
+    same(['v0.2.0', 'v0.3.0'], array_column($b['items'], 'tag'));
+    $b = waitBatch($batches, $id);
+    same('failed', $b['state'], json_encode($b));
+    same(['failed', 'ok'], array_column($b['items'], 'state'));
+    same(['ok' => 1, 'failed' => 1], array_intersect_key($b['exit'], ['ok' => 1, 'failed' => 1]));
+    same('', trim(sh(['git', 'tag', '-l', 'v0.2.0'], "$tmp/origins/batch-bad.git")), 'the failed one changed nothing on its origin');
+    same('v0.3.0', trim(sh(['git', 'tag', '-l', 'v0.3.0'], "$tmp/origins/batch-good.git")), 'the good one went out');
+    same('Release v0.3.0', trim(sh(['git', 'log', '-1', '--format=%s', 'main'], "$tmp/origins/batch-good.git")));
+    same("batch-good v0.3.0\n\n- Shiny", trim(sh(['git', 'tag', '-l', '--format=%(contents)', 'v0.3.0'], "$tmp/origins/batch-good.git")), 'its notes');
+    // Each release is an ordinary job: the project's page finds it, with the batch it came from.
+    $job = $jobs->List($good, 10)[0];
+    same(['release', 'ok', $id], [$job['kind'], $job['state'], $job['batch']]);
+    $failed = $jobs->List($bad, 10)[0];
+    same('failed', $failed['state']);
+    ok(str_contains($jobs->Get($failed['id'])['log'], 'nope'), 'its log has what the check printed');
+    same($b, $batches->Latest(), 'the newest batch');
+});
+
+test('stopping a batch stops the release it\'s on and leaves the rest out', function () use ($jobs, $tmp) {
+    $batches = new Batch($jobs);
+    $slow = project('batch-slow', ['tests/ok.php' => "<?php sleep(30);\n"]);
+    $next = project('batch-next');
+    $id = $batches->Start([['path' => $slow, 'version' => '0.2.0'], ['path' => $next, 'version' => '0.2.0']]);
+    for ($i = 0; $i < 100 && $batches->Get($id)['items'][0]['state'] !== 'running'; $i++)
+        usleep(100000);
+    same('running', $batches->Get($id)['items'][0]['state'], 'the first is on its way');
+    same('queued', $batches->Get($id)['items'][1]['state'], 'the second waits');
+    try
+    {
+        $batches->Start([['path' => $next, 'version' => '0.2.0']]);
+        ok(false, 'a second batch should be refused');
+    }
+    catch (\InvalidArgumentException $e)
+    {
+        ok(str_contains($e->getMessage(), 'running already'), $e->getMessage());
+    }
+    ok($batches->Stop($id), 'stopped');
+    $b = $batches->Get($id);
+    same('stopped', $b['state']);
+    same(['stopped', 'skipped'], array_column($b['items'], 'state'));
+    same('stopped', $jobs->List($slow, 10)[0]['state'], 'the release it was on is marked stopped');
+    same([], $jobs->List($next, 10), 'the waiting one was taken back');
+    same('', trim(sh(['git', 'tag', '-l', 'v0.2.0'], "$tmp/origins/batch-slow.git")), 'nothing went out');
+    same(false, $batches->Stop($id), 'stopping again does nothing');
 });
 
 test('Release notes are marked for xe-market (it shows them as the version\'s changes)', function () {

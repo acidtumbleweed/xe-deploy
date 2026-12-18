@@ -9,8 +9,11 @@
  *   GET  /api/project?path=         one project, with its recent commits
  *   GET  /api/github?path=[&fresh=1][&tag=]   its GitHub releases and Actions runs
  *   GET  /api/jobs?path=, /api/jobs/{id}?from=, /api/release/state?id=
+ *   GET  /api/batch[?id=]           a batch of releases (the newest without an id): each project's state
  *   GET  /api/keys                  the signing keys: main, backup, drives, which repositories need the secret
  *   POST /api/projects/add|remove, /api/fetch, /api/plan, /api/release, /api/release/undo|push|notes, /api/jobs/stop
+ *   POST /api/batch/plan            every ticked project's plan at once (one parallel fetch)
+ *   POST /api/batch/release|stop    release them one after another (src/Batch.php) / stop the batch
  *   POST /api/keys/main|place|save|backup|encrypt|copy|restore|replace|github|secret   (see src/Keys.php)
  *
  * POSTs need header X-Xe-Deploy: 1 and a local Host. Paths must be on the project list. It runs the same in
@@ -20,6 +23,7 @@
 use Acidtumbleweed\Phpxe\Assembly\AssemblyLoader;
 use Acidtumbleweed\Phpxe\Assembly\Pipeline\Import\PhpImporter;
 use Phpxe\Desktop\Desktop;
+use XeDeploy\Batch;
 use XeDeploy\Git;
 use XeDeploy\GitHub;
 use XeDeploy\Jobs;
@@ -47,6 +51,7 @@ Keys::$vault = fn() => \XeAgent\Client\XeAgent::Connect('com.acidtumbleweed.xede
 $xeDevDb = getenv('XEDEPLOY_XEDEV_DB') ?: ($desktop ? Projects::XeDeveloperDb($dataDir) : null);
 $projects = new Projects($settings, $xeDevDb ?: null);
 $jobs = new Jobs("$dataDir/jobs");
+$batches = new Batch($jobs);
 GitHub::SetCache("$cacheDir/github");
 
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
@@ -83,6 +88,24 @@ function project_path(Projects $projects, string $p): string
     return $p;
 }
 
+/** The items of a batch request: each a project on the list (else 404), with what the page sent along. */
+function batch_items(Projects $projects, array $b): array
+{
+    $items = [];
+    foreach (is_array($b['items'] ?? null) ? $b['items'] : [] as $it)
+    {
+        if (!is_array($it))
+            continue;
+        $item = ['path' => project_path($projects, str_in($it, 'path')), 'version' => str_in($it, 'version')];
+        if (is_string($it['notes'] ?? null))
+            $item['notes'] = $it['notes'];
+        if (is_array($it['tests'] ?? null))
+            $item['tests'] = array_values(array_filter($it['tests'], 'is_string'));
+        $items[] = $item;
+    }
+    return $items;
+}
+
 /** A release job by id (with its meta), else 404. */
 function release_job(Jobs $jobs, Projects $projects, string $id): array
 {
@@ -116,12 +139,12 @@ if ($method === 'POST')
                     json_out(['error' => 'git fetch: ' . trim($r['out'])], 422);
                 json_out(['ok' => true]);
             case '/api/plan':
-                json_out(Release::Plan(project_path($projects, str_in($b, 'path')), str_in($b, 'version')));
+                json_out(Release::Plan(project_path($projects, str_in($b, 'path')), str_in($b, 'version'), !isset($b['fetch']) || !empty($b['fetch'])));
             case '/api/release':
                 $root = project_path($projects, str_in($b, 'path'));
                 foreach ($jobs->List($root, Jobs::KEEP) as $j)
-                    if (($j['kind'] ?? '') === 'release' && $j['state'] === 'running')
-                        json_out(['error' => 'A release of this project is running already.', 'job' => $j['id']], 409);
+                    if (($j['kind'] ?? '') === 'release' && in_array($j['state'], ['running', 'queued'], true))
+                        json_out(['error' => $j['state'] === 'running' ? 'A release of this project is running already.' : 'A release of this project is waiting in a batch already.', 'job' => $j['id']], 409);
                 $plan = Release::Plan($root, str_in($b, 'version'));
                 if (!$plan['ok'])
                     json_out(['error' => 'Something stands in the way: look at the checks.', 'plan' => $plan], 422);
@@ -216,6 +239,16 @@ if ($method === 'POST')
             case '/api/jobs/stop':
                 $job = release_job($jobs, $projects, str_in($b, 'id'));
                 json_out(['ok' => $jobs->Stop($job['id'])]);
+            case '/api/batch/plan':
+                $items = batch_items($projects, $b);
+                if ($items === [])
+                    json_out(['error' => 'No projects to plan.'], 422);
+                json_out(['items' => Batch::Plans($items)]);
+            case '/api/batch/release':
+                $id = $batches->Start(batch_items($projects, $b));
+                json_out(['ok' => true, 'batch' => $id]);
+            case '/api/batch/stop':
+                json_out(['ok' => $batches->Stop(str_in($b, 'id'))]);
             default:
                 json_out(['error' => 'Not found'], 404);
         }
@@ -328,6 +361,15 @@ if (preg_match('~^/api/jobs/([0-9]{8}-[0-9]{6}-[0-9a-f]{6})$~', $path, $m))
 {
     $job = release_job($jobs, $projects, $m[1]);
     json_out(array_diff_key($jobs->Get($m[1], max(0, (int)($_GET['from'] ?? 0))), ['steps' => 1]));
+}
+
+if ($path === '/api/batch')
+{
+    $id = (string)($_GET['id'] ?? '');
+    $batch = $id === '' ? $batches->Latest() : $batches->Get($id);
+    if ($batch === null && $id !== '')
+        json_out(['error' => 'No such batch.'], 404);
+    json_out(['batch' => $batch]);
 }
 
 if ($path === '/api/release/state')

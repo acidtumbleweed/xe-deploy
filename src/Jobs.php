@@ -24,6 +24,40 @@ final class Jobs
      */
     public function Start(string $title, array $steps, array $meta = [], array $env = []): string
     {
+        $id = $this->Write($title, $steps, $meta, $env);
+        self::Spawn(Proc::Script(dirname(__DIR__) . '/bin/job.php', "$this->dir/$id.json"), "$this->dir/$id.log");
+        $this->Prune();
+        return $id;
+    }
+
+    /**
+     * A job written but not started (state `queued`): a batch (Batch, bin/batch.php) runs its jobs one after another.
+     * Until it runs, the job has no pid and no exit; a queued job that nobody runs is taken back with Drop().
+     */
+    public function Queue(string $title, array $steps, array $meta = [], array $env = []): string
+    {
+        return $this->Write($title, $steps, $meta + ['queued' => true], $env);
+    }
+
+    /** Takes a queued job back (nothing ran): its files go. A job that has started stays. */
+    public function Drop(string $id): bool
+    {
+        $job = $this->Get($id, PHP_INT_MAX);
+        if ($job === null || $job['state'] !== 'queued')
+            return false;
+        foreach (['json', 'log', 'exit', 'pid'] as $ext)
+            @unlink("$this->dir/$id.$ext");
+        return true;
+    }
+
+    /** The folder the job files are in (the batch runner reads them from there). */
+    public function Dir(): string
+    {
+        return $this->dir;
+    }
+
+    private function Write(string $title, array $steps, array $meta, array $env): string
+    {
         if ($steps === [])
             throw new \InvalidArgumentException('Nothing to run.');
         foreach ($steps as $s)
@@ -34,21 +68,26 @@ final class Jobs
         $spec['id'] = $id;
         file_put_contents("$this->dir/$id.json", json_encode($spec, JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT));
         touch("$this->dir/$id.log");
-        $runner = dirname(__DIR__) . '/bin/job.php';
+        return $id;
+    }
+
+    /**
+     * Starts one of our scripts (bin/job.php, bin/batch.php) in its own session (setsid), so it outlives the request
+     * and can be stopped as a whole, with its stderr going to $log.
+     */
+    public static function Spawn(array $script, string $log): void
+    {
         $setsid = Proc::Which('setsid');
-        $script = Proc::Script($runner, "$this->dir/$id.json");
         $argv = $setsid ? [$setsid, '-f', ...$script] : $script;
-        $io = [0 => ['file', '/dev/null', 'r'], 1 => ['file', '/dev/null', 'w'], 2 => ['file', "$this->dir/$id.log", 'a']];
+        $io = [0 => ['file', '/dev/null', 'r'], 1 => ['file', '/dev/null', 'w'], 2 => ['file', $log, 'a']];
         $p = proc_open($argv, $io, $pipes, null, Proc::Env());
         if (!is_resource($p))
             throw new \RuntimeException('The job couldn\'t start.');
         if ($setsid)
             proc_close($p);       // setsid -f has already handed it on
-        $this->Prune();
-        return $id;
     }
 
-    /** @return array|null the job: spec, state (running|ok|failed|stopped|lost), exit, log from byte $from */
+    /** @return array|null the job: spec, state (queued|running|ok|failed|stopped|lost), exit, log from byte $from */
     public function Get(string $id, int $from = 0): ?array
     {
         if (!preg_match('/^[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$/', $id) || !is_file("$this->dir/$id.json"))
@@ -59,6 +98,8 @@ final class Jobs
         $pid = (int)@file_get_contents("$this->dir/$id.pid");
         if ($exit !== null)
             $state = $exit['state'] ?? (($exit['code'] ?? 1) === 0 ? 'ok' : 'failed');
+        elseif (!empty($spec['queued']) && $pid === 0)
+            $state = 'queued';
         elseif ($pid > 0 && !self::Alive($pid) || $pid === 0 && time() - (int)($spec['started'] ?? 0) > 20)
             $state = 'lost';
         else
@@ -110,18 +151,33 @@ final class Jobs
             return false;
         $pid = (int)@file_get_contents("$this->dir/$id.pid");
         if ($pid > 1)
-        {
-            // The whole group: the runner and everything it started (setsid made it the group's leader).
-            Proc::Run(['kill', '-TERM', '--', "-$pid"], null, 5);
-            for ($i = 0; $i < 30 && self::Alive($pid); $i++)
-                usleep(100000);
-            if (self::Alive($pid))
-                Proc::Run(['kill', '-KILL', '--', "-$pid"], null, 5);
-        }
-        if (!is_file("$this->dir/$id.exit"))
-            file_put_contents("$this->dir/$id.exit", json_encode(['state' => 'stopped', 'code' => null, 'at' => time()]));
-        file_put_contents("$this->dir/$id.log", "\n■ Stopped.\n", FILE_APPEND);
+            self::Kill($pid);
+        $this->MarkStopped($id);
         return true;
+    }
+
+    /** Writes down that a job was stopped (its process already gone), unless it has ended on its own. */
+    public function MarkStopped(string $id): void
+    {
+        if (is_file("$this->dir/$id.exit") || !is_file("$this->dir/$id.json"))
+            return;
+        file_put_contents("$this->dir/$id.exit", json_encode(['state' => 'stopped', 'code' => null, 'at' => time()]));
+        file_put_contents("$this->dir/$id.log", "\n■ Stopped.\n", FILE_APPEND);
+    }
+
+    /**
+     * Ends a process and everything it started: its whole group when it leads one (setsid made our runners group
+     * leaders), else the process itself (a job inside a batch runs in the batch's group).
+     */
+    public static function Kill(int $pid): void
+    {
+        $group = Proc::Run(['kill', '-TERM', '--', "-$pid"], null, 5)['code'] === 0;
+        if (!$group)
+            Proc::Run(['kill', '-TERM', (string)$pid], null, 5);
+        for ($i = 0; $i < 30 && self::Alive($pid); $i++)
+            usleep(100000);
+        if (self::Alive($pid))
+            Proc::Run(['kill', '-KILL', ...($group ? ['--', "-$pid"] : [(string)$pid])], null, 5);
     }
 
     public static function Alive(int $pid): bool
@@ -140,7 +196,7 @@ final class Jobs
         foreach (array_slice($files, self::KEEP) as $f)
         {
             $id = basename($f, '.json');
-            if ($this->Get($id, PHP_INT_MAX)['state'] === 'running')
+            if (in_array($this->Get($id, PHP_INT_MAX)['state'], ['running', 'queued'], true))
                 continue;
             foreach (['json', 'log', 'exit', 'pid'] as $ext)
                 @unlink("$this->dir/$id.$ext");

@@ -54,7 +54,7 @@ function runState(run) {
   return `<span class="dot ${good ? 'good' : 'bad'}"></span> ${h(good ? 'built' : run.conclusion || 'failed')}`;
 }
 
-const state = { projects: [], current: null, token: 0, gh: null };
+const state = { projects: [], current: null, token: 0, gh: null, batchBox: '' };
 
 // region the list
 
@@ -129,13 +129,14 @@ qs('[data-add]').addEventListener('click', async () => {
 
 const KEYS = '#keys';
 
-function show(path) {
+/** Shows a page: All projects (null), the keys, or a project (with $job, following that release first). */
+function show(path, job = null) {
   state.current = path;
   state.token++;
   history.replaceState(null, '', path === KEYS ? '/#keys' : path ? '/#p=' + encodeURIComponent(path) : '/');
   renderSide();
   if (path === KEYS) renderKeys();
-  else if (path) renderProject(path);
+  else if (path) renderProject(path, true, job);
   else renderOverview();
 }
 
@@ -369,7 +370,9 @@ function renderOverview() {
     <div class="head"><div class="head-text"><h2>All projects</h2>
       <p class="muted">${plural(ps.length, 'project', 'projects')}${waiting ? `, ${waiting} with changes not released yet` : ''}.
       Pick one to see its releases and builds, or to release it.</p></div>
-      <div class="actions"><button type="button" data-reload>↻ Refresh</button></div></div>
+      <div class="actions"><button type="button" data-reload>↻ Refresh</button>
+        ${waiting ? '<button type="button" class="primary" data-batch-open>🚀 Release several…</button>' : ''}</div></div>
+    <div data-batch-progress>${state.batchBox || ''}</div>
     ${state.projects.length ? `<div class="box"><table class="all">
       <thead><tr><th>Project</th><th>Version</th><th>Last release</th><th>Since then</th><th>Here</th><th>Last commit</th></tr></thead>
       <tbody>${state.projects.map((p) => `<tr data-path="${h(p.path)}">
@@ -382,10 +385,22 @@ function renderOverview() {
       </tr>`).join('')}</tbody></table></div>`
       : `<div class="box"><p>xe-deploy shows every app you've opened in xe-developer, and any folder you add here (＋ Add a project).</p></div>`}`;
   qs('[data-reload]', main).onclick = async () => { await loadProjects(); renderOverview(); };
+  qs('[data-batch-open]', main)?.addEventListener('click', openBatch);
   qsa('tr[data-path]', main).forEach((tr) => tr.addEventListener('click', () => show(tr.dataset.path)));
+  qsa('[data-batch-show]', main).forEach((b) => b.addEventListener('click', () => show(b.dataset.batchShow, b.dataset.batchJob || null)));
+  if (!state.batchBox) resumeBatch();
 }
 
-async function renderProject(path, followRunning = true) {
+/** A batch that's still running (the page was reloaded, or we came back to All projects): follow it. */
+async function resumeBatch() {
+  const token = state.token;
+  let r;
+  try { r = await get('/api/batch'); } catch { return; }
+  if (token !== state.token || !r.batch) return;
+  if (r.batch.state === 'running' || Date.now() / 1000 - (r.batch.exit?.at || 0) < 3600) followBatch(r.batch.id);
+}
+
+async function renderProject(path, followRunning = true, job = null) {
   const token = state.token;
   const main = qs('[data-main]');
   main.innerHTML = '<p class="muted">Reading…</p>';
@@ -444,7 +459,7 @@ async function renderProject(path, followRunning = true) {
       <div>
         <div class="box" data-releases><h3>Releases</h3><p class="muted">Asking GitHub…</p></div>
         <div class="box" data-runs><h3>Builds</h3><p class="muted">Asking GitHub…</p></div>
-        ${o.jobs.length ? `<div class="box"><h3>Releases from here</h3><ul class="list">${o.jobs.map((j) => `<li><span class="grow">${h(j.title)}</span><span class="badge ${j.state === 'ok' ? 'good' : j.state === 'running' ? 'accent' : 'bad'}">${h({ ok: 'done', running: 'running', failed: 'failed', stopped: 'stopped', lost: 'lost' }[j.state] || j.state)}</span><span class="small muted">${h(ago(j.started))}</span><button type="button" class="link" data-job="${h(j.id)}">show</button></li>`).join('')}</ul></div>` : ''}
+        ${o.jobs.length ? `<div class="box"><h3>Releases from here</h3><ul class="list">${o.jobs.map((j) => `<li><span class="grow">${h(j.title)}</span><span class="badge ${j.state === 'ok' ? 'good' : j.state === 'running' || j.state === 'queued' ? 'accent' : 'bad'}">${h({ ok: 'done', running: 'running', queued: 'waiting in a batch', failed: 'failed', stopped: 'stopped', lost: 'lost' }[j.state] || j.state)}</span><span class="small muted">${h(ago(j.started))}</span><button type="button" class="link" data-job="${h(j.id)}">show</button></li>`).join('')}</ul></div>` : ''}
         <p class="small"><button type="button" class="link danger" data-remove>Take it off xe-deploy's list</button></p>
       </div>
     </div>`;
@@ -458,7 +473,8 @@ async function renderProject(path, followRunning = true) {
   qsa('[data-job]', main).forEach((b) => b.addEventListener('click', () => follow(path, b.dataset.job)));
   loadGitHub(path, token);
   const running = followRunning && o.jobs.find((j) => j.state === 'running');
-  if (running) follow(path, running.id);
+  if (job && o.jobs.some((j) => j.id === job)) follow(path, job);
+  else if (running) follow(path, running.id);
 }
 
 async function removeProject(path) {
@@ -605,6 +621,251 @@ qs('[data-r-go]').addEventListener('click', async (e) => {
     plan();
   }
 });
+
+// endregion
+
+// region releasing several projects at once
+
+const bdlg = qs('[data-batch]');
+let batchRows = [];      // what /api/batch/plan answered, one per candidate, in order
+let batchToken = 0;
+
+const markOf = { ok: '<span class="good-text">✓</span>', warn: '<span class="warn-text">!</span>', error: '<span class="bad-text">✗</span>' };
+
+/** Opens the dialog with every project that has something to release, and plans them all at once. */
+async function openBatch() {
+  const candidates = state.projects.filter((p) => p.git && (p.unreleased || p.pendingVersion));
+  const rest = state.projects.filter((p) => p.git).length - candidates.length;
+  qs('[data-b-intro]').textContent = `Every project with something new is ticked${rest ? ` (${plural(rest, 'project has', 'projects have')} nothing new and ${rest === 1 ? 'isn\'t' : 'aren\'t'} listed)` : ''}. `
+    + 'Untick the ones to leave out, pick each one\'s version, and open a row to change its notes. They\'re released one after another; one that fails doesn\'t stop the rest.';
+  qs('[data-b-rows]').innerHTML = '<p class="muted">Checking every project (and fetching from GitHub)…</p>';
+  qs('[data-b-summary]').textContent = '';
+  qs('[data-b-go]').disabled = true;
+  bdlg.hidden = false;
+  batchRows = [];
+  await planBatch(candidates.map((p) => ({ path: p.path })));
+}
+
+async function planBatch(items) {
+  const token = ++batchToken;
+  let r;
+  try { r = await api('/api/batch/plan', { items }); }
+  catch (err) { if (token === batchToken) qs('[data-b-rows]').innerHTML = `<p class="bad-text">${h(err.message)}</p>`; return; }
+  if (token !== batchToken) return;
+  // Keep what the person already changed (a version picked, notes typed, a tick) when checking again.
+  const before = Object.fromEntries(batchRows.map((row) => [row.path, row]));
+  batchRows = r.items.map((it) => {
+    const b = before[it.path];
+    return { ...it, on: b ? b.on : it.plan.ok, notes: b && b.notesTouched ? b.notes : it.plan.notes, notesTouched: !!b?.notesTouched, open: !!b?.open };
+  });
+  drawBatch();
+}
+
+function versionOptions(row) {
+  const s = row.suggest;
+  const out = [];
+  if (row.pendingVersion) out.push([row.pendingVersion, 'as the files say']);
+  out.push([s.next.patch, 'fixes'], [s.next.minor, 'new features'], [s.next.major, 'big changes']);
+  const seen = new Set();
+  const opts = out.filter(([v]) => !seen.has(v) && seen.add(v));
+  if (!seen.has(row.version)) opts.unshift([row.version, 'your own']);
+  return opts;
+}
+
+function drawBatch() {
+  const rows = qs('[data-b-rows]');
+  if (!batchRows.length) { rows.innerHTML = '<p class="muted">Nothing to release: every project is at its last release.</p>'; summariseBatch(); return; }
+  rows.innerHTML = batchRows.map((row, i) => {
+    const errors = row.plan.checks.filter((c) => c.level === 'error');
+    const warns = row.plan.checks.filter((c) => c.level === 'warn');
+    const status = errors.length ? `<span class="bad-text">✗ ${plural(errors.length, 'thing', 'things')} to fix</span>`
+      : warns.length ? `<span class="warn-text">! ready, ${plural(warns.length, 'warning', 'warnings')}</span>` : '<span class="good-text">✓ ready</span>';
+    const order = { error: 0, warn: 1, ok: 2 };
+    const checks = [...row.plan.checks].sort((a, b) => order[a.level] - order[b.level]);
+    return `<div class="brow ${row.on ? '' : 'off'}" data-i="${i}">
+      <div class="brow-head">
+        <input type="checkbox" data-b-on ${row.on ? 'checked' : ''} ${errors.length ? 'disabled title="Fix what the checks found first"' : ''} aria-label="Release ${h(row.name)}">
+        <span class="brow-name"><b>${h(row.name)}</b><span class="small muted">${h(row.lastTag || 'no release yet')}${row.unreleased ? ` · ${plural(row.unreleased, 'commit', 'commits')}` : ''}</span></span>
+        <span class="brow-version"><span class="muted">→</span>
+          <select data-b-version aria-label="Version for ${h(row.name)}">${versionOptions(row).map(([v, about]) => `<option value="${h(v)}" ${v === row.version ? 'selected' : ''}>${h(v)} · ${h(about)}</option>`).join('')}<option value="…">other…</option></select></span>
+        <span class="brow-status small">${status}</span>
+        <button type="button" class="link small" data-b-toggle>${row.open ? 'less' : 'notes & checks'}</button>
+      </div>
+      <div class="brow-body" ${row.open ? '' : 'hidden'}>
+        <textarea rows="4" data-b-notes placeholder="Release notes (Markdown)" aria-label="Notes for ${h(row.name)}">${h(row.notes)}</textarea>
+        <ul class="checks">${checks.map((c) => `<li><span class="mark">${markOf[c.level]}</span><span>${h(c.label)}</span>${c.detail ? `<span class="detail">${h(c.detail)}</span>` : ''}</li>`).join('')}</ul>
+      </div>
+    </div>`;
+  }).join('');
+  summariseBatch();
+}
+
+function summariseBatch() {
+  const on = batchRows.filter((r) => r.on);
+  const blocked = batchRows.filter((r) => !r.plan.ok).length;
+  qs('[data-b-summary]').textContent = batchRows.length
+    ? `${plural(on.length, 'project', 'projects')} ticked${blocked ? `, ${blocked} not ready` : ''}.` : '';
+  const go = qs('[data-b-go]');
+  go.disabled = !on.length;
+  go.textContent = on.length ? `Release ${plural(on.length, 'project', 'projects')}` : 'Release';
+}
+
+qs('[data-b-rows]').addEventListener('change', async (e) => {
+  const rowEl = e.target.closest('.brow');
+  if (!rowEl) return;
+  const row = batchRows[+rowEl.dataset.i];
+  if (e.target.matches('[data-b-on]')) { row.on = e.target.checked; rowEl.classList.toggle('off', !row.on); summariseBatch(); return; }
+  if (e.target.matches('[data-b-version]')) {
+    let v = e.target.value;
+    if (v === '…') {
+      v = (window.prompt(`The version for ${row.name} (like 1.2.3):`, row.version) || '').trim().replace(/^v/, '');
+      if (!v) { e.target.value = row.version; return; }
+    }
+    row.version = v;
+    const token = ++batchToken;
+    qs('.brow-status', rowEl).innerHTML = '<span class="muted">checking…</span>';
+    try {
+      const p = await api('/api/plan', { path: row.path, version: v, fetch: false });
+      if (token !== batchToken) return;
+      row.plan = p;
+      if (!row.notesTouched) row.notes = p.notes;
+      if (!p.ok) row.on = false;
+    } catch (err) {
+      if (token !== batchToken) return;
+      row.plan = { ...row.plan, ok: false, checks: [{ level: 'error', label: err.message, detail: '' }] };
+      row.on = false;
+    }
+    drawBatch();
+  }
+});
+qs('[data-b-rows]').addEventListener('input', (e) => {
+  const rowEl = e.target.closest('.brow');
+  if (rowEl && e.target.matches('[data-b-notes]')) { const row = batchRows[+rowEl.dataset.i]; row.notes = e.target.value; row.notesTouched = true; }
+});
+qs('[data-b-rows]').addEventListener('click', (e) => {
+  const t = e.target.closest('[data-b-toggle]');
+  if (!t) return;
+  const rowEl = t.closest('.brow');
+  const row = batchRows[+rowEl.dataset.i];
+  row.open = !row.open;
+  qs('.brow-body', rowEl).hidden = !row.open;
+  t.textContent = row.open ? 'less' : 'notes & checks';
+});
+qs('[data-b-recheck]').addEventListener('click', () => {
+  if (!batchRows.length) return;
+  qs('[data-b-summary]').textContent = 'Checking again…';
+  planBatch(batchRows.map((r) => ({ path: r.path, version: r.version })));
+});
+const closeBatch = () => { bdlg.hidden = true; batchToken++; };
+qs('[data-b-close]').addEventListener('click', closeBatch);
+qs('[data-b-cancel]').addEventListener('click', closeBatch);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !bdlg.hidden) closeBatch(); });
+
+qs('[data-b-go]').addEventListener('click', async (e) => {
+  const on = batchRows.filter((r) => r.on);
+  if (!on.length) return;
+  const withTests = qs('[data-b-tests]').checked;
+  if (!confirm(`Release ${plural(on.length, 'project', 'projects')}, one after another?\n\n${on.map((r) => `${r.name} ${r.plan.tag}`).join('\n')}\n\nEach one is committed, tagged and pushed to GitHub.`)) return;
+  e.target.disabled = true;
+  try {
+    const r = await api('/api/batch/release', {
+      items: on.map((row) => ({ path: row.path, version: row.version, notes: row.notes, tests: withTests ? row.plan.tests.filter((t) => !t.missing).map((t) => t.id) : [] })),
+    });
+    closeBatch();
+    followBatch(r.batch);
+  } catch (err) {
+    toast(err.message, true);
+    e.target.disabled = false;
+  }
+});
+
+const batchStateWords = { queued: 'waiting', running: 'releasing', ok: 'released', failed: 'failed', stopped: 'stopped', lost: 'lost', skipped: 'left out' };
+
+/** Follows a batch on the All projects page: each project's state and step, Stop, then the builds on GitHub. */
+async function followBatch(id) {
+  const token = state.token;
+  const holder = qs('[data-batch-progress]');
+  if (!holder) return;
+  let b = null;
+  const draw = () => {
+    if (!b) return;
+    const done = b.state !== 'running';
+    const counts = { ok: 0, failed: 0 };
+    b.items.forEach((it) => { if (it.state in counts) counts[it.state]++; else if (['stopped', 'lost'].includes(it.state)) counts.failed++; });
+    holder.innerHTML = `<div class="box progress-box"><div class="brow-head"><h3 class="grow">${h(b.title)}</h3>
+      ${done ? `<span class="badge ${b.state === 'ok' ? 'good' : b.state === 'stopped' ? 'warn' : 'bad'}">${h(b.state === 'ok' ? 'all released' : b.state === 'stopped' ? 'stopped' : `${counts.ok} released, ${counts.failed} failed`)}</span>`
+        : '<button type="button" data-batch-stop>■ Stop</button>'}</div>
+      <ul class="list batch-items">${b.items.map((it) => {
+        const mark = it.state === 'ok' ? '<span class="good-text">✓</span>' : it.state === 'running' ? '<span class="dot run"></span>' : it.state === 'queued' ? '<span class="dot"></span>'
+          : it.state === 'skipped' ? '<span class="muted">–</span>' : '<span class="bad-text">✗</span>';
+        return `<li data-batch-item="${h(it.path)}"><span class="mark">${mark}</span><span class="grow"><b>${h(it.name)}</b> <span class="mono small">${h(it.tag)}</span>
+          <span class="small muted"> · ${h(batchStateWords[it.state] || it.state)}${it.state === 'running' && it.step ? `: ${h(it.step)}` : ''}</span><span class="small" data-build></span></span>
+          <button type="button" class="link small" data-batch-show="${h(it.path)}" ${it.state === 'queued' || it.state === 'skipped' ? '' : `data-batch-job="${h(it.job)}"`}>${it.state === 'ok' || it.state === 'queued' || it.state === 'skipped' ? 'open' : 'see why'}</button></li>`;
+      }).join('')}</ul>
+      ${done ? `<p class="small muted">${b.state === 'stopped' ? 'The release it was on is marked stopped (its page offers Undo or Push again); the rest were left out.'
+        : counts.failed ? 'A failed release changed nothing on GitHub: its page says what\'s left here and offers Undo or Push again.' : 'GitHub is building them now.'}
+        <button type="button" class="link" data-batch-dismiss>hide</button></p>` : ''}</div>`;
+    qs('[data-batch-stop]', holder)?.addEventListener('click', async (e) => {
+      if (!confirm('Stop the batch? The release it\'s on is stopped (you can undo or push it again from its page); the rest stay unreleased.')) return;
+      e.target.disabled = true;
+      try { await api('/api/batch/stop', { id }); } catch (err) { toast(err.message, true); }
+    });
+    qs('[data-batch-dismiss]', holder)?.addEventListener('click', () => { state.batchBox = ''; holder.innerHTML = ''; });
+    qsa('[data-batch-show]', holder).forEach((btn) => btn.addEventListener('click', () => show(btn.dataset.batchShow, btn.dataset.batchJob || null)));
+  };
+  while (token === state.token) {
+    try { b = (await get('/api/batch?id=' + encodeURIComponent(id))).batch; }
+    catch (err) { holder.innerHTML = `<div class="box"><p class="bad-text">${h(err.message)}</p></div>`; return; }
+    draw();
+    if (b.state !== 'running') break;
+    await sleep(1000);
+  }
+  if (token !== state.token) return;
+  await loadProjects();
+  if (token !== state.token) return;
+  // The list behind the box has the new versions now; the box stays.
+  state.batchBox = holder.innerHTML;
+  renderOverview();
+  const again = qs('[data-batch-progress]');
+  again.innerHTML = state.batchBox;
+  qs('[data-batch-dismiss]', again)?.addEventListener('click', () => { state.batchBox = ''; again.innerHTML = ''; });
+  qsa('[data-batch-show]', again).forEach((btn) => btn.addEventListener('click', () => show(btn.dataset.batchShow, btn.dataset.batchJob || null)));
+  watchBatchBuilds(b, again, token);
+}
+
+/** After the pushes: each released project's build on GitHub, until its release is there (notes added then). */
+async function watchBatchBuilds(b, box, token) {
+  const waiting = b.items.filter((it) => it.state === 'ok' && it.repo);
+  if (!waiting.length) return;
+  const started = Date.now();
+  const left = new Set(waiting.map((it) => it.path));
+  while (token === state.token && left.size && Date.now() - started < 45 * 60000) {
+    for (const it of waiting) {
+      if (!left.has(it.path)) continue;
+      const cell = qs(`[data-batch-item="${CSS.escape(it.path)}"] [data-build]`, box);
+      if (!cell) return;
+      let gh;
+      try { gh = await get(`/api/github?path=${encodeURIComponent(it.path)}&fresh=1&tag=${encodeURIComponent(it.tag)}`); }
+      catch { continue; }
+      const runs = (gh.runs || []).filter((r) => r.ref === it.tag);
+      const rel = (gh.releases || []).find((r) => r.tag === it.tag);
+      const building = runs.some((r) => r.status !== 'completed');
+      const failed = runs.find((r) => r.status === 'completed' && r.conclusion !== 'success');
+      if (rel) {
+        cell.innerHTML = ` · 🎉 <a href="${h(rel.url)}" target="_blank" rel="noopener">released</a>${rel.assets.length ? ` (${plural(rel.assets.length, 'file', 'files')})` : ''}`;
+        if (it.job && !rel.notesAdded) api('/api/release/notes', { id: it.job }).catch(() => {});
+        if (!building) left.delete(it.path);
+      } else if (failed) {
+        cell.innerHTML = ` · <a class="bad-text" href="${h(failed.url)}" target="_blank" rel="noopener">the build failed</a>`;
+        if (!building) left.delete(it.path);
+      } else {
+        cell.innerHTML = runs.length ? ' · <span class="dot run"></span> building' : (it.workflow ? ' · <span class="dot run"></span> waiting for GitHub' : '');
+        if (!it.workflow && !gh.signedIn) left.delete(it.path);
+      }
+    }
+    if (left.size) await sleep(15000);
+  }
+}
 
 // endregion
 
