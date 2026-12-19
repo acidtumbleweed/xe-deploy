@@ -369,6 +369,22 @@ test('a fresh clone gets its composer packages before the tests', function () us
     same(['composer', 'test'], $steps[1]['argv']);
     mkdir("$dir/vendor");
     ok(!Release::NeedsComposerInstall($dir), 'with vendor/');
+    // A pulled merge or a phpxe update moved composer.lock on: vendor/ has the old packages, or lacks the new one.
+    $pkg = fn(string $ref) => ['name' => 'acme/lib', 'version' => 'dev-main', 'source' => ['reference' => $ref], 'dist' => ['reference' => $ref]];
+    file_put_contents("$dir/composer.lock", json_encode(['packages' => [$pkg('aaa')], 'packages-dev' => []]));
+    same('vendor/ is behind composer.lock', Release::ComposerInstallReason($dir), 'a lock but nothing installed');
+    mkdir("$dir/vendor/composer");
+    file_put_contents("$dir/vendor/composer/installed.json", json_encode(['packages' => [$pkg('aaa')], 'dev' => true]));
+    ok(!Release::NeedsComposerInstall($dir), 'installed what the lock says');
+    file_put_contents("$dir/composer.lock", json_encode(['packages' => [$pkg('bbb')], 'packages-dev' => []]));
+    same('vendor/ is behind composer.lock', Release::ComposerInstallReason($dir), 'the lock moved to another commit');
+    file_put_contents("$dir/composer.lock", json_encode(['packages' => [$pkg('aaa')], 'packages-dev' => [['name' => 'acme/test', 'version' => '1.0.0']]]));
+    same('vendor/ is behind composer.lock', Release::ComposerInstallReason($dir), 'a new package');
+    $steps = Release::Steps($dir, $plan + ['version' => '1.0.0', 'files' => [], 'branch' => 'main', 'repo' => null, 'workflow' => null], ['t'], '', 'fresh');
+    same('composer install (vendor/ is behind composer.lock)', $steps[0]['label']);
+    unlink("$dir/composer.lock");
+    unlink("$dir/vendor/composer/installed.json");
+    rmdir("$dir/vendor/composer");
     file_put_contents("$dir/composer.json", json_encode(['scripts' => ['test' => 'php -v']]));
     rmdir("$dir/vendor");
     ok(!Release::NeedsComposerInstall($dir), 'nothing to install');

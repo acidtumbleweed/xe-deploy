@@ -18,7 +18,8 @@ of its own: settings.json in its data folder.
 - A check's program not on this computer = `missing` (+ `github` = the workflow that runs the same command,
   `Recipe::RunsOnGitHub`): offered unticked, a `warn` in Plan(), never a step. A missing tool is no reason to block a release.
 - **Release** = `Plan()` (fetches, changes nothing; `error` blocks, `warn` doesn't) → `Steps()` (a `Jobs` job:
-  checks, bin/step.php bump, commit only `Files()`, annotated tag, push branch then tag, `gh release create` only
+  checks (a `composer` check is preceded by `composer install` when `Release::ComposerInstallReason` says vendor/ is
+  missing or behind composer.lock: packages compared by name + dist/source reference, else version), bin/step.php bump, commit only `Files()`, annotated tag, push branch then tag, `gh release create` only
   without a workflow). Notes on GitHub go through `Marked()` (xe-market's `Market::ReleaseNotes` reads between the marks). `State()/Undo()` never touch a tag that's on GitHub or one that can't be checked, and undo only
   a "Release <tag>" commit sitting straight on the job's `startHead`. Keep those rules.
 - **Several at once** = `Batch` (src/Batch.php, bin/batch.php): `Plans()` = one `Git::FetchMany` (every project at

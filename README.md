@@ -120,6 +120,9 @@ usual per-user folders itself when they exist: `~/.local/bin`, Composer's global
 `$CARGO_HOME/bin`), `~/go/bin`, `~/.deno/bin` and `~/.bun/bin`. A tool installed anywhere else needs a link in one of them.
 A check whose program isn't on this computer at all (no Rust here) is shown unticked and left out, with a warning that
 names the GitHub workflow that runs the same command after the push, if one does (phpxe-desktop's ci.yml runs `cargo test`).
+A `composer test` check gets a `composer install` step before it when the project's `vendor/` is missing (a fresh clone) or
+behind its `composer.lock` (you pulled a merge or a phpxe update that added or moved a package), so the tests run against
+the packages the lock names; the plan says so.
 
 An `xe-deploy.json` at the project's top changes any of this:
 

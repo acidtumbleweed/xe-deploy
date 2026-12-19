@@ -148,6 +148,8 @@ final class Release
                 $add('warn', "{$t['argv'][0]} isn't installed here: {$t['label']} won't run",
                     $t['github'] !== null ? 'GitHub runs `' . implode(' ', array_slice($t['argv'], 0, 2)) . "` in {$t['github']} after the push: look there before telling anyone about the release."
                         : 'Nothing else runs them, so install it if you want them checked first.');
+            elseif (($t['argv'][0] ?? '') === 'composer' && ($why = self::ComposerInstallReason(rtrim("$root/{$t['cwd']}", '/'))) !== null)
+                $add('ok', "composer install runs before {$t['label']}", "Because $why.");
 
         $repo = $git['github'];
         $workflow = $recipe['workflow'];
@@ -209,11 +211,42 @@ final class Release
         ];
     }
 
-    /** A fresh clone: composer.json asks for packages and there's no vendor/ yet (tests can't load without it). */
-    public static function NeedsComposerInstall(string $dir): bool
+    /**
+     * Why `composer install` has to run before this folder's Composer checks, or null when vendor/ is current: a
+     * fresh clone has no vendor/ at all, and a checkout that pulled a merge or a phpxe update has a composer.lock
+     * newer than what's installed (the tests can't load a package that isn't there, or they'd run against the old one).
+     */
+    public static function ComposerInstallReason(string $dir): ?string
     {
         $c = is_file("$dir/composer.json") ? json_decode((string)file_get_contents("$dir/composer.json"), true) : null;
-        return is_array($c) && (!empty($c['require']) || !empty($c['require-dev'])) && !is_dir("$dir/vendor");
+        if (!is_array($c) || (empty($c['require']) && empty($c['require-dev'])))
+            return null;
+        if (!is_dir("$dir/vendor"))
+            return 'there\'s no vendor/ folder yet';
+        $lock = is_file("$dir/composer.lock") ? json_decode((string)file_get_contents("$dir/composer.lock"), true) : null;
+        if (!is_array($lock))
+            return null;
+        $installed = is_file("$dir/vendor/composer/installed.json") ? json_decode((string)file_get_contents("$dir/vendor/composer/installed.json"), true) : null;
+        $have = [];
+        foreach ((array)($installed['packages'] ?? $installed ?? []) as $p)
+            if (is_array($p) && isset($p['name']))
+                $have[$p['name']] = self::PackageRef($p);
+        foreach ([...($lock['packages'] ?? []), ...($lock['packages-dev'] ?? [])] as $p)
+            if (is_array($p) && isset($p['name']) && ($have[$p['name']] ?? null) !== self::PackageRef($p))
+                return 'vendor/ is behind composer.lock';
+        return null;
+    }
+
+    /** What pins a package in composer.lock and installed.json: the commit it was taken from, else its version. */
+    private static function PackageRef(array $p): string
+    {
+        return (string)($p['dist']['reference'] ?? $p['source']['reference'] ?? $p['version'] ?? '');
+    }
+
+    /** Whether `composer install` has to run before this folder's Composer checks (see ComposerInstallReason). */
+    public static function NeedsComposerInstall(string $dir): bool
+    {
+        return self::ComposerInstallReason($dir) !== null;
     }
 
     /**
@@ -230,8 +263,8 @@ final class Release
             if (in_array($t['id'], $tests, true) && empty($t['missing']))
             {
                 $cwd = rtrim("$root/{$t['cwd']}", '/');
-                if (($t['argv'][0] ?? '') === 'composer' && self::NeedsComposerInstall($cwd))
-                    $steps[] = ['label' => 'composer install (its packages aren\'t here yet)', 'argv' => ['composer', 'install', '--no-interaction', '--no-progress'], 'cwd' => $cwd];
+                if (($t['argv'][0] ?? '') === 'composer' && ($why = self::ComposerInstallReason($cwd)) !== null)
+                    $steps[] = ['label' => "composer install ($why)", 'argv' => ['composer', 'install', '--no-interaction', '--no-progress'], 'cwd' => $cwd];
                 $steps[] = ['label' => $t['label'], 'argv' => $t['argv'], 'cwd' => $cwd];
             }
         $tag = $plan['tag'];
