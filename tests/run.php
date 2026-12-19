@@ -525,6 +525,43 @@ test('stopping a batch stops the release it\'s on and leaves the rest out', func
     same(false, $batches->Stop($id), 'stopping again does nothing');
 });
 
+test('two batches in the same second: the running one is the latest, and a new one is refused', function () use ($jobs) {
+    // Ids are the second plus random bytes, so two started in one second order by chance: the earlier test's batch and
+    // the next test's did on a fast machine, and the finished one was taken for the latest.
+    $batches = new Batch($jobs);
+    $dir = $jobs->Dir();
+    $running = '29991231-235959-aaaaaa';
+    $done = '29991231-235959-ffffff';
+    file_put_contents("$dir/batch-$running.json", json_encode(['id' => $running, 'title' => 'Release 1 projects', 'items' => [], 'started' => time()]));
+    file_put_contents("$dir/batch-$running.pid", (string)getmypid());
+    file_put_contents("$dir/batch-$done.json", json_encode(['id' => $done, 'title' => 'Release 1 projects', 'items' => [], 'started' => time()]));
+    file_put_contents("$dir/batch-$done.exit", json_encode(['state' => 'ok', 'ok' => 1, 'failed' => 0, 'at' => time()]));
+    try
+    {
+        same($running, $batches->Latest()['id'], 'the running batch is the latest, whatever the names say');
+        same($running, $batches->Running()['id']);
+        try
+        {
+            $batches->Start([['path' => project('batch-tie'), 'version' => '0.2.0']]);
+            ok(false, 'a second batch should be refused');
+        }
+        catch (\InvalidArgumentException $e)
+        {
+            ok(str_contains($e->getMessage(), 'running already'), $e->getMessage());
+        }
+        unlink("$dir/batch-$running.pid");
+        file_put_contents("$dir/batch-$running.exit", json_encode(['state' => 'failed', 'ok' => 0, 'failed' => 1, 'at' => time()]));
+        same($done, $batches->Latest()['id'], 'nothing running: the newest name');
+        same(null, $batches->Running());
+    }
+    finally
+    {
+        foreach ([$running, $done] as $id)
+            foreach (['json', 'pid', 'exit', 'log'] as $ext)
+                @unlink("$dir/batch-$id.$ext");
+    }
+});
+
 test('Release notes are marked for xe-market (it shows them as the version\'s changes)', function () {
     same("<!-- changes -->\n- Fixed saving\n<!-- /changes -->", Release::Marked("  - Fixed saving\n"));
     same('', Release::Marked(" \n"), 'no notes, no marks');

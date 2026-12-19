@@ -58,7 +58,7 @@ final class Batch
     {
         if ($items === [])
             throw new \InvalidArgumentException('Nothing to release: tick at least one project.');
-        if (($running = $this->Latest()) !== null && $running['state'] === 'running')
+        if ($this->Running() !== null)
             throw new \InvalidArgumentException('A batch is running already: wait for it, or stop it.');
         foreach ($items as $item)
             foreach ($this->jobs->List($item['path'], Jobs::KEEP) as $j)
@@ -148,12 +148,34 @@ final class Batch
         return $batch + ['state' => $state, 'exit' => $exit];
     }
 
-    /** The newest batch, or null. */
+    /**
+     * The newest batch, or null: the running one while there is one. Two batches started in the same second order
+     * by the random part of their ids, so the newest name isn't always the newest batch; the running one always is.
+     */
     public function Latest(): ?array
+    {
+        return $this->Running() ?? ($this->All()[0] ?? null);
+    }
+
+    /** The batch running right now, or null (one at a time). */
+    public function Running(): ?array
+    {
+        foreach ($this->All() as $b)
+            if ($b['state'] === 'running')
+                return $b;
+        return null;
+    }
+
+    /** Every kept batch, newest name first. */
+    private function All(): array
     {
         $files = glob($this->jobs->Dir() . '/batch-*.json') ?: [];
         rsort($files);
-        return $files ? $this->Get(substr(basename($files[0], '.json'), 6)) : null;
+        $all = [];
+        foreach ($files as $f)
+            if (($b = $this->Get(substr(basename($f, '.json'), 6))) !== null)
+                $all[] = $b;
+        return $all;
     }
 
     /**
