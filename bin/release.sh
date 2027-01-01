@@ -5,6 +5,10 @@
 #   fetched  <command>-fetched-linux-<arch>  no PHP inside: the newest PHP on the computer that fits, else the
 #                                            runtime it's built with, downloaded once and shared (phpxe-desktop 0.5.21+)
 #   system   <command>-system-linux-<arch>   this computer's PHP (phpxe-desktop's runtime config)
+# and, on an x86_64 computer with a phpxe-desktop that builds for other systems (`build --target`), the same app for
+# Windows: <command>-windows-x86_64.exe (PHP for Windows inside: what phpxe-desktop's install.ps1 and xe-market on
+# Windows download) and <command>-fetched-windows-x86_64.exe. WINDOWS=0, or xe-deploy.json's "windows": false,
+# leaves them out; a phpxe-desktop or a runtimes index without Windows skips them with a note.
 #
 #   bin/release.sh [version]     version = the tag without "v": must match phpxe-desktop.json's "version"
 #
@@ -91,3 +95,43 @@ for kind in $builds; do
     fi
     echo "$name $version ($kind): $out"
 done
+
+# The Windows files: built here, for x86_64 Windows, from phpxe-desktop's Windows launcher and Windows PHP.
+windows=${WINDOWS:-$(php -r '$c = is_file("xe-deploy.json") ? json_decode(file_get_contents("xe-deploy.json"), true) : null; echo ($c["windows"] ?? true) ? 1 : 0;')}
+target=x86_64-windows
+if [ "$windows" != 1 ] || [ "$arch" != x86_64 ]; then
+    :
+elif ! "$tool" --help 2>&1 | grep -q -- '--target'; then
+    echo "Skipping the Windows files: phpxe-desktop $have doesn't build for other systems yet (0.5.35 and later do)."
+else
+    for kind in $builds; do
+        case "$kind" in
+            bundled) out="dist/release/$command-windows-x86_64.exe" ;;
+            fetched) out="dist/release/$command-fetched-windows-x86_64.exe" ;;
+            *) continue ;;
+        esac
+        if [ "$kind" = fetched ] && [ "$console" = console ]; then
+            continue
+        fi
+        if [ "$kind" = bundled ]; then
+            runtime=${WINDOWS_RUNTIME:-}
+            if [ -z "$runtime" ]; then
+                if ! "$tool" runtime fetch "$minor" --target "$target" --name "php-$minor-static-windows"; then
+                    echo "Skipping the Windows files: the runtimes index has no PHP $minor for Windows yet."
+                    break
+                fi
+                runtime="php-$minor-static-windows"
+            fi
+            "$tool" build . --mode bundled --runtime "$runtime" --target "$target" -o "$out"
+        else
+            "$tool" build . --mode fetched --target "$target" -o "$out"
+        fi
+        (cd dist/release && sha256sum "$(basename "$out")" > "$(basename "$out").sha256")
+        if [ -n "${PHPXE_SIGNING_KEY:-}" ]; then
+            "$tool" sign "$out" --key env
+        else
+            rm -f "$out.sig"
+        fi
+        echo "$name $version ($kind, Windows): $out"
+    done
+fi

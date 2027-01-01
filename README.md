@@ -155,4 +155,8 @@ with the repository secret `PHPXE_SIGNING_KEY`), so xe-deploy can release itself
 `<command>-linux-<arch>` (PHP inside), `<command>-fetched-linux-<arch>` (the app alone; phpxe-desktop fetches a
 shared static PHP from phpxe-runtimes the first time, 0.5.21 or newer) and `<command>-system-linux-<arch>` (the
 computer's own PHP). `"builds": ["bundled", "fetched"]` in a project's xe-deploy.json (or env `BUILDS`) limits them;
-xe-market lists the kinds a release offers and lets people pick, or switch an installed app.
+xe-market lists the kinds a release offers and lets people pick, or switch an installed app. On the x86_64 runner it
+also makes the Windows files, `<command>-windows-x86_64.exe` (PHP for Windows inside; what phpxe-desktop's install.ps1
+and xe-market on Windows download) and `<command>-fetched-windows-x86_64.exe`, with a phpxe-desktop that builds for
+other systems (`build --target`, 0.5.35 and later) and a runtimes index with a Windows PHP; `"windows": false` (or env
+`WINDOWS=0`) leaves them out. The check warns when a project's bin/release.sh is an older copy without them.

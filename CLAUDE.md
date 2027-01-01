@@ -50,6 +50,11 @@ of its own: settings.json in its data folder.
 - **Every kind of build**: bin/release.sh (the copy apps share) makes bundled `<cmd>-linux-<arch>`, fetched
   `<cmd>-fetched-linux-<arch>` (skipped when phpxe-desktop is older than 0.5.21) and system `<cmd>-system-linux-<arch>`,
   each with .sha256/.sig; xe-deploy.json `builds` (or env BUILDS) picks them. xe-market's listing `builds` names them.
+  The x86_64 runner also builds the Windows files (`<cmd>-windows-x86_64.exe`, `<cmd>-fetched-windows-x86_64.exe`) with
+  `build --target x86_64-windows` when the tool's `--help` knows `--target` (skipped with a note otherwise, or when the
+  runtimes index has no Windows PHP of that minor); xe-deploy.json `windows: false` / env WINDOWS=0 turns them off;
+  release.yml's notes mention them. Plan() warns when a project's script lacks `-windows-`. The script and workflow are
+  copied into xe-developer's templates/release and every app: change them here first, then copy.
 - **Widget** = `Widget` ("To push" on xe-widget's board; client = lib/XeWidget.php, copied from xe-widget's
   client/): `Update()` from GET /api/projects in desktop mode only, sent only when the content hash changed
   (cache `widget.sha1`), every project string escaped, never throws. Keep the copy in step with xe-widget.

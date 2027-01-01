@@ -181,6 +181,9 @@ final class Release
         if ($workflow !== null && is_file($script) && !str_contains((string)file_get_contents($script), '-fetched-linux-'))
             $add('warn', 'bin/release.sh makes only the file with PHP inside',
                 'Copy xe-deploy\'s bin/release.sh to make the fetched and system files too (smaller; xe-market lets people choose).');
+        elseif ($workflow !== null && is_file($script) && !str_contains((string)file_get_contents($script), '-windows-'))
+            $add('warn', 'bin/release.sh makes no Windows files',
+                'Copy xe-deploy\'s bin/release.sh (and .github/workflows/release.yml) to release the app for Windows too.');
         $config = is_file("$root/" . Recipe::CONFIG) ? json_decode((string)file_get_contents("$root/" . Recipe::CONFIG), true) : null;
         foreach (is_array($config['builds'] ?? null) ? $config['builds'] : [] as $kind)
             if (!in_array($kind, ['bundled', 'fetched', 'system'], true))
