@@ -6,6 +6,7 @@
 require __DIR__ . '/../vendor/autoload.php';
 
 use XeDeploy\{Batch, GitHub, Git, Jobs, Keys, Projects, Recipe, Release, Settings, Version, Widget};
+use Phpxe\Desktop\Places;
 
 $tmp = sys_get_temp_dir() . '/xe-deploy-tests-' . getmypid();
 @mkdir($tmp, 0700, true);
@@ -13,11 +14,21 @@ putenv("HOME=$tmp");
 $_ENV['HOME'] = $tmp;
 putenv('GIT_CONFIG_NOSYSTEM=1');
 putenv('COMPOSER_ALLOW_SUPERUSER=1');     // the project's own "composer test" check, when the tests run as root
+// On Windows the library reads the profile folders, not HOME/XDG_*: those under $tmp too, and never this computer's.
+if (Places::IsWindows())
+    foreach (['USERPROFILE' => "$tmp", 'APPDATA' => "$tmp/AppData/Roaming", 'LOCALAPPDATA' => "$tmp/AppData/Local", 'ProgramData' => "$tmp/ProgramData", 'ProgramFiles' => "$tmp/Program Files"] as $k => $v)
+        putenv("$k=$v");
+if (!str_starts_with(Places::ToolConfig(), $tmp) || !str_starts_with(Places::AppsDir(), $tmp))
+{
+    fwrite(STDERR, 'The tests would touch this computer\'s own phpxe-desktop folders (' . Places::ToolConfig() . "): stopping.\n");
+    exit(2);
+}
 foreach (['user.name' => 'Test', 'user.email' => 'test@example.invalid', 'init.defaultBranch' => 'main', 'tag.gpgSign' => 'false', 'commit.gpgSign' => 'false'] as $k => $v)
     sh(['git', 'config', '--global', $k, $v], $tmp);
 
 $failed = 0;
 $passed = 0;
+$skipped = 0;
 function test(string $name, callable $fn): void
 {
     global $failed, $passed;
@@ -37,6 +48,35 @@ function ok(bool $c, string $what): void
 {
     if (!$c)
         throw new \RuntimeException($what);
+}
+
+/** A test that needs a POSIX shell or Linux's layout: run on Linux, noted and left out on Windows. */
+function linux_test(string $name, callable $fn): void
+{
+    global $skipped;
+    if (Places::IsWindows())
+    {
+        $skipped++;
+        echo "- $name (Linux only)\n";
+        return;
+    }
+    test($name, $fn);
+}
+
+/** Removes a folder and everything in it (there's no rm -rf on Windows). */
+function rm_rf(string $path): void
+{
+    if (is_link($path) || is_file($path))
+    {
+        @unlink($path);
+        return;
+    }
+    if (!is_dir($path))
+        return;
+    foreach (scandir($path) ?: [] as $n)
+        if ($n !== '.' && $n !== '..')
+            rm_rf("$path/$n");
+    @rmdir($path);
 }
 function same(mixed $want, mixed $got, string $what = ''): void
 {
@@ -119,7 +159,7 @@ GitHub::$api = function (string $path) use (&$secrets) {
 };
 $jobs = new Jobs("$tmp/jobs");
 
-test('programs started from a desktop menu still find cargo in ~/.cargo/bin', function () use ($tmp, $jobs) {
+linux_test('programs started from a desktop menu still find cargo in ~/.cargo/bin', function () use ($tmp, $jobs) {
     $bin = "$tmp/.cargo/bin";
     @mkdir($bin, 0755, true);
     file_put_contents("$bin/cargo", "#!/bin/sh\necho cargo 1.99.0\n");
@@ -679,10 +719,13 @@ test('keys: a main key, encrypted copies on drives, a backup that never touches 
     ok(is_file("$drive/phpxe-keys/README.txt") && is_file("$drive/phpxe-keys/decrypt-key.php"), 'a README and the decrypt script');
 
     // decrypt-key.php opens it without xe-deploy.
-    $out = [];
-    exec('printf %s ' . escapeshellarg("$pass\n") . ' | ' . escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg("$drive/phpxe-keys/decrypt-key.php") . ' ' . escapeshellarg("$drive/phpxe-keys/signing.key.enc") . ' 2>/dev/null', $out, $code);
-    same(0, $code, 'decrypt-key.php');
-    same(trim(file_get_contents(Keys::$keyFile)), trim(implode("\n", $out)));
+    $p = proc_open([PHP_BINARY, "$drive/phpxe-keys/decrypt-key.php", "$drive/phpxe-keys/signing.key.enc"], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['file', Places::Null(), 'w']], $pipes);
+    fwrite($pipes[0], "$pass\n");
+    fclose($pipes[0]);
+    $out = (string)stream_get_contents($pipes[1]);
+    fclose($pipes[1]);
+    same(0, proc_close($p), 'decrypt-key.php: ' . $out);
+    same(trim(file_get_contents(Keys::$keyFile)), trim($out));
 
     // The backup: made on the drive only.
     $b = Keys::MakeBackup($drive, $pass);
@@ -734,8 +777,8 @@ test('keys: a main key, encrypted copies on drives, a backup that never touches 
     Keys::$gh = null;
 
     // phpxe-desktop itself accepts what xe-deploy made (when it's here).
-    $tool = getenv('PHPXE_DESKTOP') ?: trim((string)shell_exec('command -v phpxe-desktop 2>/dev/null'));
-    if ($tool !== '' && is_executable($tool))
+    $tool = getenv('PHPXE_DESKTOP') ?: (XeDeploy\Proc::Which('phpxe-desktop') ?? '');
+    if ($tool !== '' && Places::Runs($tool))
     {
         file_put_contents("$tmp/keys/file", 'an app');
         exec(escapeshellarg($tool) . ' sign ' . escapeshellarg("$tmp/keys/file") . ' --key ' . escapeshellarg(Keys::$keyFile) . ' 2>&1', $o1, $c1);
@@ -876,6 +919,6 @@ test('the To push widget: what waits, escaped, sent only when it changed, never 
     same(true, Widget::Update(array_slice($rows, 0, 1), $stamp, fn() => $board));
 });
 
-exec('rm -rf ' . escapeshellarg($tmp));
-echo "\n" . ($failed ? "$failed failed, " : '') . "$passed passed\n";
+rm_rf($tmp);
+echo "\n" . ($failed ? "$failed failed, " : '') . "$passed passed" . ($skipped ? ", $skipped left out on Windows" : '') . "\n";
 exit($failed ? 1 : 0);

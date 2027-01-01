@@ -78,7 +78,7 @@ of its own: settings.json in its data folder.
 - Opening a folder: `install.openUrl` = `/open?path={path}`, so `xe-deploy <folder>` (xe-developer's Release button)
   opens it; the page adds it with a POST (a GET never changes anything).
 - Tests (must stay green): `composer test` (tests/run.php: real git repositories with bare origins mapped from
-  github.com addresses by `url.*.insteadOf`, HOME in a temp folder, real jobs). Browser checks:
+  github.com addresses by `url.*.insteadOf`, HOME in a temp folder, real jobs; on Windows too: USERPROFILE/APPDATA/LOCALAPPDATA/ProgramData/ProgramFiles point under the temp folder as HOME/XDG_* do, and the run stops before any test when `Places::ToolConfig()`/`AppsDir()` aren't under it (a test must never touch this computer's phpxe-desktop); a test that needs a POSIX shell or Linux's layout is declared with `linux_test()` and left out on Windows, counted in the summary). Browser checks:
   `PHP_CLI_SERVER_WORKERS=4 php -S 127.0.0.1:8180 -t public` + Playwright; the built app: `phpxe-desktop build . -o
   /tmp/x`, xvfb-run with `~/.local/share/com.acidtumbleweed.xedeploy/.install-declined`, then drive its server with
   the PHPXE_TOKEN from the php process's environment.
