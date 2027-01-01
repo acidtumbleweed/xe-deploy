@@ -80,7 +80,7 @@ function str_in(array $b, string $k): string
 /** A project path from the request that's on the list (else 404). */
 function project_path(Projects $projects, string $p): string
 {
-    $p = rtrim($p, '/');
+    $p = rtrim($p, '/\\');
     if ($p === '' || !$projects->Known($p))
         json_out(['error' => 'That project isn\'t on the list.'], 404);
     if (!is_dir("$p/.git"))

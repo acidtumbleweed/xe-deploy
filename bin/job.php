@@ -1,8 +1,8 @@
 <?php
 
 // Runs one job (see src/Jobs.php): php bin/job.php <jobs>/<id>.json
-// Started in its own session by setsid, its output already going to <id>.log. Runs the steps in order and writes
-// <id>.exit with how it ended.
+// Started on its own by Jobs::Spawn, its output already going to <id>.log. Runs the steps in order and writes
+// <id>.exit with how it ended. No autoload here: it's small and starts for every release.
 
 $specFile = $argv[1] ?? '';
 $spec = is_file($specFile) ? json_decode((string)file_get_contents($specFile), true) : null;
@@ -42,22 +42,35 @@ foreach ($steps as $i => $step)
         $finish(['code' => 1, 'step' => $i]);
         exit(1);
     }
-    $io = [0 => ['file', '/dev/null', 'r'], 1 => ['file', $log, 'a'], 2 => ['file', $log, 'a']];
+    $windows = DIRECTORY_SEPARATOR === '\\';
+    $null = $windows ? 'NUL' : '/dev/null';
+    $io = [0 => ['file', $null, 'r'], 1 => ['file', $log, 'a'], 2 => ['file', $log, 'a']];
     // Started by its full path on the job's PATH (proc_open would look a bare name up on our own, shorter PATH).
+    $jobPath = (string)getenv('PATH');
+    foreach ($spec['env'] ?? [] as $k => $v)
+        if (strcasecmp((string)$k, 'PATH') === 0)
+            $jobPath = (string)$v;
     $argvStep = $step['argv'];
-    if (!str_contains($argvStep[0], '/'))
-        foreach (explode(':', (string)($spec['env']['PATH'] ?? getenv('PATH'))) as $dir)
-            if ($dir !== '' && is_file("$dir/{$argvStep[0]}") && is_executable("$dir/{$argvStep[0]}"))
-            {
-                $argvStep[0] = "$dir/{$argvStep[0]}";
-                break;
-            }
+    $bare = !str_contains($argvStep[0], '/') && !str_contains($argvStep[0], '\\');
+    if ($bare)
+    {
+        $names = $windows && !preg_match('~\.(exe|cmd|bat)$~i', $argvStep[0]) ? ["{$argvStep[0]}.exe", "{$argvStep[0]}.cmd", "{$argvStep[0]}.bat"] : [$argvStep[0]];
+        foreach (explode(PATH_SEPARATOR, $jobPath) as $dir)
+            foreach ($names as $n)
+                if ($dir !== '' && is_file($f = rtrim($dir, '/\\') . DIRECTORY_SEPARATOR . $n) && ($windows || is_executable($f)))
+                {
+                    $argvStep[0] = $f;
+                    break 2;
+                }
+    }
     $p = @proc_open($argvStep, $io, $pipes, $cwd, $spec['env'] ?? null);
     if (!is_resource($p))
     {
         $name = $step['argv'][0];
-        $searched = str_contains($name, '/') ? '' : "\nLooked for it in:\n  " . implode("\n  ", array_filter(explode(':', (string)($spec['env']['PATH'] ?? getenv('PATH'))))) . "\n"
-            . "If it's somewhere else (`command -v $name` in a terminal says where), link it into ~/.local/bin, or open xe-deploy from a terminal.";
+        $where = $windows ? "put its folder on the PATH (Settings → System → Environment variables), then open xe-deploy again."
+            : "link it into ~/.local/bin, or open xe-deploy from a terminal.";
+        $searched = !$bare ? '' : "\nLooked for it in:\n  " . implode("\n  ", array_filter(explode(PATH_SEPARATOR, $jobPath))) . "\n"
+            . "If it's somewhere else (`" . ($windows ? "where $name" : "command -v $name") . "` in a terminal says where), $where";
         file_put_contents($log, "Couldn't start $name: is it installed?$searched\n", FILE_APPEND);
         $finish(['code' => 127, 'step' => $i]);
         exit(1);

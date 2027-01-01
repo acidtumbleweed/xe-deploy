@@ -16,10 +16,14 @@ final class Projects
     {
     }
 
-    /** xe-developer's database beside our data folder (~/.local/share/<its id>/xe-developer.sqlite). */
+    /**
+     * xe-developer's database beside our data folder: ~/.local/share/<its id>/xe-developer.sqlite, on Windows
+     * %APPDATA%\<its id>\xe-developer.sqlite.
+     */
     public static function XeDeveloperDb(string $ourDataDir): string
     {
-        return dirname(rtrim($ourDataDir, '/')) . '/com.acidtumbleweed.xedeveloper/xe-developer.sqlite';
+        $s = DIRECTORY_SEPARATOR;
+        return dirname(rtrim($ourDataDir, '/\\')) . "{$s}com.acidtumbleweed.xedeveloper{$s}xe-developer.sqlite";
     }
 
     /** @return list<array{path: string, name: string, from: string, exists: bool, git: bool}> sorted by name */
@@ -31,7 +35,7 @@ final class Projects
         foreach ([[$this->FromXeDeveloper(), 'xe-developer'], [$this->settings->Get('projects', []), 'xe-deploy']] as [$paths, $from])
             foreach ($paths as $path)
             {
-                $path = rtrim((string)$path, '/');
+                $path = rtrim((string)$path, '/\\');
                 if ($path === '' || isset($seen[$path]) || in_array($path, $hidden, true) && $from === 'xe-developer')
                     continue;
                 $seen[$path] = true;
@@ -44,7 +48,7 @@ final class Projects
     /** Whether $path is one of the list's (the only paths the API acts on). */
     public function Known(string $path): bool
     {
-        $path = rtrim($path, '/');
+        $path = rtrim($path, '/\\');
         foreach ($this->List() as $p)
             if ($p['path'] === $path)
                 return true;

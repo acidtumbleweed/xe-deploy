@@ -1,12 +1,13 @@
 <?php
 
 // Runs a batch of releases (see src/Batch.php): php bin/batch.php <jobs>/batch-<id>.json
-// Started in its own session by setsid. Each item is a queued release job: it runs them one after another with
-// bin/job.php (in this session, so stopping the batch stops the release it's on), goes on after a failure, writes
+// Started on its own by Jobs::Spawn. Each item is a queued release job: it runs them one after another with
+// bin/job.php (as its child, so stopping the batch stops the release it's on), goes on after a failure, writes
 // each item's state into the batch file as it goes and batch-<id>.exit at the end.
 
 require dirname(__DIR__) . '/vendor/autoload.php';
 
+use Phpxe\Desktop\Places;
 use XeDeploy\Proc;
 
 $file = $argv[1] ?? '';
@@ -40,7 +41,7 @@ foreach ($batch['items'] as $i => $item)
     file_put_contents($jobFile, json_encode($spec, JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT));
     $batch['items'][$i]['state'] = 'running';
     $save();
-    $io = [0 => ['file', '/dev/null', 'r'], 1 => ['file', '/dev/null', 'w'], 2 => ['file', "$dir/{$item['job']}.log", 'a']];
+    $io = [0 => ['file', Places::Null(), 'r'], 1 => ['file', Places::Null(), 'w'], 2 => ['file', "$dir/{$item['job']}.log", 'a']];
     $p = @proc_open(Proc::Script(__DIR__ . '/job.php', $jobFile), $io, $pipes, null, Proc::Env());
     if (is_resource($p))
         proc_close($p);

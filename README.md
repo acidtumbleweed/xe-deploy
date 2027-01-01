@@ -75,13 +75,15 @@ leaves the rest unreleased.
 **🔑 Signing keys** (in the sidebar) looks after the keys releases are signed with (phpxe-desktop's README "Signing"
 and "A backup key"):
 
-- **The main key** (`~/.config/phpxe-desktop/signing.key`): make it once, then **Save the main key** to a drive.
+- **The main key** (`~/.config/phpxe-desktop/signing.key`; on Windows `%APPDATA%\phpxe-desktop\signing.key`): make it
+  once, then **Save the main key** to a drive.
 - **The backup key**: **Make the backup key here** creates it straight on a drive. It's never kept on this computer.
   Its job is to vouch for a new main key if the main one is lost or leaked: **Replace the main key…** opens the backup
   from the drive, moves the old key aside, makes a new one and writes the backup's word for it. A plain `backup.key`
   made earlier with `phpxe-desktop key new` shows up with **Encrypt backup.key**: it's encrypted, checked, and then the
   plain file is deleted.
-- **Drives**: USB drives show up by themselves (**Use another folder…** for anything else). Copies go in a
+- **Drives**: USB drives show up by themselves (on Linux what's mounted under /media and /run/media, on Windows the
+  removable and USB volumes; **Use another folder…** for anything else). Copies go in a
   `phpxe-keys/` folder, always encrypted with a passphrase you choose (Argon2id + XSalsa20-Poly1305; the passphrase is
   never stored). Next to them go the public keys, a README and `decrypt-key.php`, to open them without xe-deploy.
   **Copy to…** puts the same encrypted files on a second drive. **Put the main key back** restores it on a new
@@ -147,7 +149,17 @@ composer test
 PHP_CLI_SERVER_WORKERS=4 php -S 127.0.0.1:8180 -t public
 ```
 
-In a browser it keeps its data in `storage/`; `XEDEPLOY_XEDEV_DB` points it at an xe-developer database. Releases of
+In a browser it keeps its data in `storage/`; `XEDEPLOY_XEDEV_DB` points it at an xe-developer database.
+
+**Both systems.** xe-deploy runs on Linux and on Windows (the `xe-deploy-windows-x86_64.exe` release file, installed
+like any app by phpxe-desktop's install.ps1 or xe-market). Everything it starts (git, gh, composer, cargo, the release
+jobs) is found on your PATH as on Linux, plus phpxe-desktop's `bin` folder, Composer's global `vendor\bin` and the
+toolchain folders under your profile (`.cargo\bin`, `go\bin`, …); `.cmd` and `.bat` programs work (Composer's shim,
+say). Release jobs are started through phpxe-desktop on Windows (a program PHP starts itself there ends with the app)
+and stopped with their whole process tree. Drives are the removable and USB volumes. xe-developer's project list is
+read from `%APPDATA%\com.acidtumbleweed.xedeveloper`.
+
+Releases of
 xe-deploy itself are built by `.github/workflows/release.yml` on a pushed `v<version>` tag (`bin/release.sh`, signed
 with the repository secret `PHPXE_SIGNING_KEY`), so xe-deploy can release itself.
 

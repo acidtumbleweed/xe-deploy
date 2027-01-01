@@ -3,9 +3,9 @@
 namespace XeDeploy;
 
 /**
- * Longer work (composer, building an app, running one, downloading phpxe-desktop) as background jobs: a JSON spec
- * in <data>/jobs, run by bin/job.php in its own session (setsid), so it outlives the request that started it and can
- * be stopped as a whole (its process group). The page follows <id>.log; <id>.exit holds how it ended.
+ * Longer work (checks, a release's commit, tag and pushes) as background jobs: a JSON spec in <data>/jobs, run by
+ * bin/job.php on its own (Proc::Detach: its own session on Linux, started by the launcher on Windows), so it outlives
+ * the request that started it and can be stopped as a whole. The page follows <id>.log; <id>.exit holds how it ended.
  *
  * A job is a list of steps (argument lists, never shell strings); the first that fails ends it.
  */
@@ -72,19 +72,13 @@ final class Jobs
     }
 
     /**
-     * Starts one of our scripts (bin/job.php, bin/batch.php) in its own session (setsid), so it outlives the request
-     * and can be stopped as a whole, with its stderr going to $log.
+     * Starts one of our scripts (bin/job.php, bin/batch.php) so that it outlives the request and can be stopped as a
+     * whole (Proc::Detach), with its stderr going to $log.
      */
     public static function Spawn(array $script, string $log): void
     {
-        $setsid = Proc::Which('setsid');
-        $argv = $setsid ? [$setsid, '-f', ...$script] : $script;
-        $io = [0 => ['file', '/dev/null', 'r'], 1 => ['file', '/dev/null', 'w'], 2 => ['file', $log, 'a']];
-        $p = proc_open($argv, $io, $pipes, null, Proc::Env());
-        if (!is_resource($p))
+        if (!Proc::Detach($script, null, $log))
             throw new \RuntimeException('The job couldn\'t start.');
-        if ($setsid)
-            proc_close($p);       // setsid -f has already handed it on
     }
 
     /** @return array|null the job: spec, state (queued|running|ok|failed|stopped|lost), exit, log from byte $from */
@@ -166,11 +160,17 @@ final class Jobs
     }
 
     /**
-     * Ends a process and everything it started: its whole group when it leads one (setsid made our runners group
-     * leaders), else the process itself (a job inside a batch runs in the batch's group).
+     * Ends a process and everything it started: on Linux its whole group when it leads one (setsid made our runners
+     * group leaders), else the process itself (a job inside a batch runs in the batch's group); on Windows taskkill
+     * of its tree (which knows no signals: it ends at once).
      */
     public static function Kill(int $pid): void
     {
+        if (\Phpxe\Desktop\Places::IsWindows())
+        {
+            Proc::Run(['taskkill', '/PID', (string)$pid, '/T', '/F'], null, 10);
+            return;
+        }
         $group = Proc::Run(['kill', '-TERM', '--', "-$pid"], null, 5)['code'] === 0;
         if (!$group)
             Proc::Run(['kill', '-TERM', (string)$pid], null, 5);
@@ -182,6 +182,12 @@ final class Jobs
 
     public static function Alive(int $pid): bool
     {
+        if (\Phpxe\Desktop\Places::IsWindows())
+        {
+            // tasklist prints a CSV row for the process, or a line saying nothing matched.
+            $r = Proc::Run(['tasklist', '/FI', "PID eq $pid", '/NH', '/FO', 'CSV'], null, 10);
+            return str_contains($r['out'], "\"$pid\"");
+        }
         if (!is_dir("/proc/$pid"))
             return false;
         $stat = (string)@file_get_contents("/proc/$pid/stat");

@@ -30,9 +30,10 @@ final class Git
         $out = [];
         $argv = ['git', '-c', 'color.ui=false', 'fetch', '--tags', '--prune', 'origin'];
         $env = Proc::Env(self::ENV);
-        if (($git = Proc::Which('git', $env['PATH'])) !== null)
+        if (($git = Proc::Which('git', Proc::Path($env))) !== null)
             $argv[0] = $git;
-        $io = [0 => ['file', '/dev/null', 'r'], 1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']];
+        $null = \Phpxe\Desktop\Places::Null();
+        $io = [0 => ['file', $null, 'r'], 1 => ['file', $null, 'w'], 2 => ['file', $null, 'w']];
         foreach (array_unique($roots) as $root)
         {
             $p = is_dir($root) ? @proc_open($argv, $io, $pipes, $root, $env) : false;

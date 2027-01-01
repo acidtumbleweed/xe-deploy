@@ -2,12 +2,17 @@
 
 namespace XeDeploy;
 
+use Phpxe\Desktop\Desktop;
+use Phpxe\Desktop\DesktopException;
+use Phpxe\Desktop\Places;
+
 /**
  * Running programs: always an argument list (never a shell string), in an environment without this app's own
  * PHPXE_* variables (so an app started from here doesn't think it's xe-developer), with ~/.local/bin, Composer's
  * global bin and the per-user toolchains that exist (Rust's ~/.cargo/bin or $CARGO_HOME/bin, Go's ~/go/bin, Deno, Bun)
  * on the PATH: a window started from the desktop's menu has the session's short PATH, without what ~/.bashrc or
- * ~/.profile add, so `cargo` wasn't found there although it worked in a terminal.
+ * ~/.profile add, so `cargo` wasn't found there although it worked in a terminal. On Windows the same toolchain
+ * folders under the profile, phpxe-desktop's bin folder and %APPDATA%\Composer\vendor\bin.
  */
 final class Proc
 {
@@ -18,22 +23,35 @@ final class Proc
         foreach (getenv() as $k => $v)
             if (!str_starts_with((string)$k, 'PHPXE_'))
                 $env[$k] = $v;
-        $home = rtrim((string)($env['HOME'] ?? getenv('HOME')), '/');
-        $path = array_filter(explode(':', (string)($env['PATH'] ?? '/usr/local/bin:/usr/bin:/bin')));
-        $extraDirs = $home === '' ? [] : ["$home/.local/bin", "$home/.config/composer/vendor/bin", "$home/.composer/vendor/bin"];
+        $windows = Places::IsWindows();
+        // Windows spells it Path: keep the name it has (two spellings in one environment would fight).
+        $pathKey = 'PATH';
+        if ($windows)
+            foreach (array_keys($env) as $k)
+                if (strcasecmp((string)$k, 'PATH') === 0)
+                    $pathKey = (string)$k;
+        $home = Places::Home();
+        $path = array_filter(explode(PATH_SEPARATOR, (string)($env[$pathKey] ?? ($windows ? '' : '/usr/local/bin:/usr/bin:/bin'))));
+        $sep = Places::Sep();
+        if ($windows)
+            $extraDirs = [Places::BinDir(), rtrim((string)getenv('APPDATA'), '\\/') . '\\Composer\\vendor\\bin'];
+        else
+            $extraDirs = $home === '' ? [] : ["$home/.local/bin", "$home/.config/composer/vendor/bin", "$home/.composer/vendor/bin"];
         $tools = [];
-        if (($cargo = rtrim((string)($env['CARGO_HOME'] ?? ''), '/')) !== '')
-            $tools[] = "$cargo/bin";
+        if (($cargo = rtrim((string)($env['CARGO_HOME'] ?? ''), '/\\')) !== '')
+            $tools[] = "$cargo{$sep}bin";
         if ($home !== '')
-            array_push($tools, "$home/.cargo/bin", "$home/go/bin", "$home/.deno/bin", "$home/.bun/bin");
+            array_push($tools, "$home$sep.cargo{$sep}bin", "{$home}{$sep}go{$sep}bin", "$home$sep.deno{$sep}bin", "$home$sep.bun{$sep}bin");
         foreach ($tools as $dir)
             if (is_dir($dir))
                 $extraDirs[] = $dir;
-        foreach ([...$extraDirs, '/usr/local/bin', '/usr/bin', '/bin'] as $dir)
+        if (!$windows)
+            array_push($extraDirs, '/usr/local/bin', '/usr/bin', '/bin');
+        foreach ($extraDirs as $dir)
             if (!in_array($dir, $path, true))
                 $path[] = $dir;
-        $env['PATH'] = implode(':', $path);
-        // Inside a built xe-developer, the launcher set these for the bundled PHP: your shells and builds get your own.
+        $env[$pathKey] = implode(PATH_SEPARATOR, $path);
+        // Inside a built xe-deploy, the launcher set these for the bundled PHP: your shells and builds get your own.
         if (($rt = self::BundledRuntime()) !== null)
         {
             if (($env['PHP_INI_SCAN_DIR'] ?? null) === '')
@@ -52,6 +70,15 @@ final class Proc
         return array_merge($env, $extra);
     }
 
+    /** The PATH of an environment from Env() (whatever Windows calls the variable). */
+    public static function Path(array $env): string
+    {
+        foreach ($env as $k => $v)
+            if (strcasecmp((string)$k, 'PATH') === 0)
+                return (string)$v;
+        return '';
+    }
+
     /** The runtime folder when this PHP is one bundled inside a built app (bin/php next to runtime.json), else null. */
     public static function BundledRuntime(): ?string
     {
@@ -60,16 +87,17 @@ final class Proc
     }
 
     /**
-     * How to start this same PHP for our own scripts (bin/job.php, bin/term.php, bin/fetch-php.php): a bundled one
-     * needs its php.ini, extension folder and libraries (what the launcher gives it), which Env() leaves out.
+     * How to start this same PHP for our own scripts (bin/job.php, bin/batch.php): a bundled one needs its php.ini,
+     * extension folder and libraries (what the launcher gives it), which Env() leaves out.
      */
     public static function PhpArgv(): array
     {
         $rt = self::BundledRuntime();
         if ($rt === null)
             return [PHP_BINARY];
-        $argv = ['env', 'PHP_INI_SCAN_DIR='];
-        if (is_dir("$rt/lib"))
+        // Windows has no env command (and its PHP looks in no scan folder of its own): the options below are enough.
+        $argv = Places::IsWindows() ? [] : ['env', 'PHP_INI_SCAN_DIR='];
+        if (!Places::IsWindows() && is_dir("$rt/lib"))
             $argv[] = "LD_LIBRARY_PATH=$rt/lib";
         $argv[] = PHP_BINARY;
         return is_file("$rt/php.ini")
@@ -96,16 +124,19 @@ final class Proc
     }
 
     /**
-     * The full path of a program on the PATH above (or $path), or null. Programs are started by this full path:
-     * proc_open looks a bare name up on xe-deploy's own PATH, not the one it hands the program.
+     * The full path of a program on the PATH above (or $path; on Windows also as .exe, .cmd or .bat), or null.
+     * Programs are started by this full path: proc_open looks a bare name up on xe-deploy's own PATH, not the one it
+     * hands the program.
      */
     public static function Which(string $name, ?string $path = null): ?string
     {
-        if (str_contains($name, '/'))
-            return is_file($name) && is_executable($name) ? $name : null;
-        foreach (explode(':', $path ?? self::Env()['PATH']) as $dir)
-            if ($dir !== '' && is_file("$dir/$name") && is_executable("$dir/$name"))
-                return "$dir/$name";
+        if (str_contains($name, '/') || str_contains($name, '\\'))
+            return Places::Runs($name) ? $name : null;
+        $names = Places::IsWindows() && !preg_match('~\.(exe|cmd|bat)$~i', $name) ? ["$name.exe", "$name.cmd", "$name.bat"] : [$name];
+        foreach (explode(PATH_SEPARATOR, $path ?? self::Path(self::Env())) as $dir)
+            foreach ($names as $n)
+                if ($dir !== '' && Places::Runs($f = rtrim($dir, '/\\') . Places::Sep() . $n))
+                    return $f;
         return null;
     }
 
@@ -118,7 +149,7 @@ final class Proc
     {
         $spec = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['redirect', 1]];
         $vars = self::Env($env);
-        if ($argv !== [] && ($full = self::Which((string)$argv[0], $vars['PATH'])) !== null)
+        if ($argv !== [] && ($full = self::Which((string)$argv[0], self::Path($vars))) !== null)
             $argv[0] = $full;
         $p = @proc_open($argv, $spec, $pipes, $cwd, $vars);
         if (!is_resource($p))
@@ -126,7 +157,10 @@ final class Proc
         if ($input !== null)
             fwrite($pipes[0], $input);
         fclose($pipes[0]);
-        stream_set_blocking($pipes[1], false);
+        // Windows can't select() on a pipe: PHP's reads there wait for data on their own, a while at most.
+        $select = !Places::IsWindows();
+        if ($select)
+            stream_set_blocking($pipes[1], false);
         $out = '';
         $end = microtime(true) + $timeout;
         $timedOut = false;
@@ -134,7 +168,7 @@ final class Proc
         {
             $read = [$pipes[1]];
             $w = $e = null;
-            if (@stream_select($read, $w, $e, 0, 200000))
+            if (!$select || @stream_select($read, $w, $e, 0, 200000))
             {
                 $chunk = fread($pipes[1], 65536);
                 if ($chunk !== false)
@@ -154,6 +188,41 @@ final class Proc
         if ($timedOut)
             $out .= "\n(stopped after {$timeout} s)";
         return ['code' => $timedOut ? 124 : $code, 'out' => self::Plain($out), 'timedOut' => $timedOut];
+    }
+
+    /**
+     * Starts a program that goes on without us (bin/job.php, bin/batch.php): on Linux in its own session (setsid -f),
+     * so it outlives the request and can be stopped as a whole (its process group); on Windows through the launcher
+     * (Desktop::Start: a program PHP starts itself there dies with the app) or, in a browser, in a process group of
+     * its own. Its stderr goes to $errFile when given, else nowhere. False when it couldn't start.
+     */
+    public static function Detach(array $argv, ?string $cwd = null, ?string $errFile = null): bool
+    {
+        $null = Places::Null();
+        $io = [0 => ['file', $null, 'r'], 1 => ['file', $null, 'w'], 2 => ['file', $errFile ?? $null, 'a']];
+        if (Places::IsWindows())
+        {
+            if (Desktop::IsDesktop())
+            {
+                try
+                {
+                    return Desktop::Start($argv[0], array_slice($argv, 1), $cwd) > 0;
+                }
+                catch (DesktopException)
+                {
+                    return false;
+                }
+            }
+            $p = @proc_open($argv, $io, $pipes, $cwd, self::Env(), ['bypass_shell' => true, 'create_process_group' => true]);
+            return is_resource($p);
+        }
+        $setsid = self::Which('setsid');
+        $p = @proc_open($setsid ? [$setsid, '-f', ...$argv] : $argv, $io, $pipes, $cwd, self::Env());
+        if (!is_resource($p))
+            return false;
+        if ($setsid)
+            proc_close($p);       // setsid -f has already handed it on
+        return true;
     }
 
     /** Output without terminal colours and carriage-return redraws. */

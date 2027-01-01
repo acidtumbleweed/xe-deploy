@@ -2,16 +2,21 @@
 
 namespace XeDeploy;
 
+use Phpxe\Desktop\Places;
+
 /**
  * The signing keys phpxe-desktop releases are signed with (see phpxe-desktop's README "Signing" and "A backup key"):
  *
- * - the **main key** = phpxe-desktop's own key file (~/.config/phpxe-desktop/signing.key: the 32-byte Ed25519 seed in
- *   hex, 0600, + signing.pub, + signing.key.endorsements), which CI gets as the secret PHPXE_SIGNING_KEY;
+ * - the **main key** = phpxe-desktop's own key file (~/.config/phpxe-desktop/signing.key, on Windows
+ *   %APPDATA%\phpxe-desktop\signing.key: the 32-byte Ed25519 seed in hex, 0600, + signing.pub,
+ *   + signing.key.endorsements), which CI gets as the secret PHPXE_SIGNING_KEY;
  * - the **backup key**, made straight onto a drive and never kept on this computer, which can vouch for a new main key.
  *
  * Copies on drives are always encrypted with a passphrase (Argon2id + XSalsa20-Poly1305, libsodium) in a folder
  * `phpxe-keys/` with the public keys, a README and decrypt-key.php, so they can be opened without xe-deploy.
  * Nothing here ever overwrites a key. Passphrases are never stored. Tests set $keyFile, $mounts and $gh.
+ * Drives: on Linux the mount points under /run/media and /media (/proc/mounts), on Windows the removable and USB
+ * volumes (asked of Windows through PowerShell).
  */
 final class Keys
 {
@@ -26,7 +31,7 @@ final class Keys
     public const MEM = 128 * 1024 * 1024;
 
     public static ?string $keyFile = null;
-    /** Tests: a /proc/mounts-like text. */
+    /** Tests: a /proc/mounts-like text (Linux), or the lines PowerShell would print (Windows: `D:|LABEL`). */
     public static ?string $mounts = null;
     /** Tests: where /run/media and /media are. */
     public static string $root = '';
@@ -38,8 +43,7 @@ final class Keys
     {
         if (self::$keyFile !== null)
             return self::$keyFile;
-        $config = getenv('XDG_CONFIG_HOME') ?: rtrim((string)getenv('HOME'), '/') . '/.config';
-        return "$config/phpxe-desktop/signing.key";
+        return Places::ToolConfig() . Places::Sep() . 'signing.key';
     }
 
     public static function PubFile(string $keyFile): string
@@ -133,11 +137,14 @@ final class Keys
     // region drives
 
     /**
-     * Removable drives and other mounted media: mount points under /run/media/<user>, /media/<user> and /media.
+     * Removable drives and other mounted media: on Linux the mount points under /run/media/<user>, /media/<user>
+     * and /media; on Windows the removable volumes (sticks, cards) and the volumes of USB disks (WindowsDrives).
      * Each: ['path', 'name', 'writable', 'main' => public|null, 'backup' => public|null] (what phpxe-keys/ holds).
      */
     public static function Drives(): array
     {
+        if (Places::IsWindows())
+            return self::WindowsDrives();
         $text = self::$mounts ?? (string)@file_get_contents('/proc/mounts');
         $out = [];
         foreach (preg_split('~\R~', $text) as $line)
@@ -154,16 +161,53 @@ final class Keys
         return array_values($out);
     }
 
-    /** What a folder (a drive, or one picked) holds: ['path', 'name', 'writable', 'main', 'backup']. */
-    public static function Place(string $path): array
+    /**
+     * Windows: `powershell` lists the removable volumes (DriveType 2) and the volumes on USB disks (an external hard
+     * disk counts as fixed), one `D:|LABEL` a line. Nothing when PowerShell isn't there or says nothing.
+     */
+    private static function WindowsDrives(): array
     {
-        $dir = rtrim($path, '/') . '/' . self::FOLDER;
+        $script = "\$ErrorActionPreference = 'SilentlyContinue'\n"
+            . "\$a = Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=2' | ForEach-Object { \"\$(\$_.DeviceID)|\$(\$_.VolumeName)\" }\n"
+            . "\$b = Get-CimInstance Win32_DiskDrive | Where-Object InterfaceType -eq 'USB'"
+            . " | ForEach-Object { Get-CimAssociatedInstance \$_ -ResultClassName Win32_DiskPartition }"
+            . " | ForEach-Object { Get-CimAssociatedInstance \$_ -ResultClassName Win32_LogicalDisk }"
+            . " | ForEach-Object { \"\$(\$_.DeviceID)|\$(\$_.VolumeName)\" }\n"
+            . "@(\$a) + @(\$b) | Sort-Object -Unique\n";
+        $text = self::$mounts ?? Proc::Run(['powershell', '-NoProfile', '-NonInteractive', '-EncodedCommand', base64_encode(mb_convert_encoding($script, 'UTF-16LE', 'UTF-8'))], null, 20)['out'];
+        $out = [];
+        foreach (preg_split('~\R~', $text) as $line)
+        {
+            if (!preg_match('~^([A-Za-z]):\|(.*)$~', trim($line), $m))
+                continue;
+            $path = strtoupper($m[1]) . ':\\';
+            $label = trim($m[2]);
+            if (isset($out[$path]) || !is_dir($path))
+                continue;
+            $out[$path] = self::Place($path, $label !== '' ? "$label (" . strtoupper($m[1]) . ':)' : strtoupper($m[1]) . ':');
+        }
+        return array_values($out);
+    }
+
+    /** What a folder (a drive, or one picked) holds: ['path', 'name', 'writable', 'main', 'backup']. */
+    public static function Place(string $path, ?string $name = null): array
+    {
+        $dir = self::Under($path);
         $pub = function (string $name) use ($dir) {
             $k = trim((string)@file_get_contents("$dir/$name.pub"));
             return is_file("$dir/$name.key.enc") && self::ValidPublic($k) ? $k : null;
         };
-        return ['path' => $path, 'name' => basename($path), 'writable' => is_writable($path), 'main' => $pub('signing'), 'backup' => $pub('backup'),
+        return ['path' => $path, 'name' => $name ?? basename($path), 'writable' => is_writable($path), 'main' => $pub('signing'), 'backup' => $pub('backup'),
             'plain' => self::PlainKeys($path)];
+    }
+
+    /** <base>/phpxe-keys (a drive's key folder), whether or not it exists. */
+    private static function Under(string $base): string
+    {
+        $base = rtrim($base, '/\\');
+        if (preg_match('~^[A-Za-z]:$~', $base))
+            $base .= '\\';          // D: alone would mean "the current folder on D:"
+        return $base . (str_ends_with($base, '\\') || str_ends_with($base, '/') ? '' : DIRECTORY_SEPARATOR) . self::FOLDER;
     }
 
     /** Unencrypted key files at the top of a folder (as `phpxe-desktop key new <drive>/backup.key` makes): name => public. */
@@ -190,7 +234,7 @@ final class Keys
     {
         self::CheckPassphrase($passphrase);
         $base = self::Target($path);
-        if (!preg_match('~^[^/]+\.key$~', $file) || !isset(self::PlainKeys($base)[$file]))
+        if (!preg_match('~^[^/\\\\]+\.key$~', $file) || !isset(self::PlainKeys($base)[$file]))
             throw new \RuntimeException("There's no key file $file there.");
         $seed = trim((string)file_get_contents("$base/$file"));
         $public = self::PublicOf($seed);
@@ -216,11 +260,13 @@ final class Keys
         return ['place' => self::Place($base), 'public' => $public];
     }
 
-    /** A folder people chose for keys: an existing, writable directory, given as a full path. */
+    /** A folder people chose for keys: an existing, writable directory, given as a full path (/… or D:\…). */
     private static function Target(string $path): string
     {
-        $path = rtrim(trim($path), '/');
-        if ($path === '' || $path[0] !== '/' || str_contains($path, "\0") || !is_dir($path))
+        $path = rtrim(trim($path), '/\\');
+        if (preg_match('~^[A-Za-z]:$~', $path))
+            $path .= '\\';
+        if ($path === '' || !preg_match('~^(/|[A-Za-z]:\\\\)~', $path) || str_contains($path, "\0") || !is_dir($path))
             throw new \RuntimeException('Pick a drive or a folder that exists.');
         if (!is_writable($path))
             throw new \RuntimeException("$path can't be written: is the drive read-only, or not yours?");
@@ -320,7 +366,7 @@ final class Keys
     /** Copies the encrypted keys of one place to another (a second drive): files as they are, nothing decrypted. */
     public static function Copy(string $from, string $to): array
     {
-        $src = self::Target($from) . '/' . self::FOLDER;
+        $src = self::Under(self::Target($from));
         $dir = self::Folder(self::Target($to));
         if ($src === $dir)
             throw new \RuntimeException('That\'s the same place.');
@@ -346,7 +392,7 @@ final class Keys
     /** Puts the main key back from a drive (a new computer, a lost disk). Never over an existing key. */
     public static function Restore(string $path, string $passphrase): array
     {
-        $dir = self::Target($path) . '/' . self::FOLDER;
+        $dir = self::Under(self::Target($path));
         $text = @file_get_contents("$dir/signing.key.enc");
         if ($text === false)
             throw new \RuntimeException("There's no main key in $dir.");
@@ -374,7 +420,7 @@ final class Keys
      */
     public static function Replace(string $path, string $passphrase): array
     {
-        $dir = self::Target($path) . '/' . self::FOLDER;
+        $dir = self::Under(self::Target($path));
         $text = @file_get_contents("$dir/backup.key.enc");
         if ($text === false)
             throw new \RuntimeException("There's no backup key in $dir.");
@@ -420,7 +466,7 @@ final class Keys
 
     private static function Folder(string $base): string
     {
-        $dir = "$base/" . self::FOLDER;
+        $dir = self::Under($base);
         if (!is_dir($dir) && !@mkdir($dir, 0700))
             throw new \RuntimeException("Couldn't make $dir.");
         return $dir;
@@ -456,10 +502,15 @@ final class Keys
             and neither can you: keep the passphrase somewhere safe too (a password manager, on paper).
 
             With xe-deploy: Keys → "Put the main key back" / "Replace the main key".
-            Without it (PHP with sodium):
+            Without it (PHP with sodium; the script asks for the passphrase and writes the key file, never over one):
 
-                php decrypt-key.php signing.key.enc > ~/.config/phpxe-desktop/signing.key
-                chmod 600 ~/.config/phpxe-desktop/signing.key
+                php decrypt-key.php signing.key.enc ~/.config/phpxe-desktop/signing.key
+
+            On Windows the key file is %APPDATA%\phpxe-desktop\signing.key:
+
+                php decrypt-key.php signing.key.enc %APPDATA%\phpxe-desktop\signing.key
+
+            Without a second argument the key is printed instead.
 
             Keep two drives with the same folder, in different places. Never put the backup key on a computer
             that's online for longer than it takes to use it.
@@ -467,18 +518,22 @@ final class Keys
             TXT;
         $php = <<<'PHP'
             <?php
-            // Opens an xe-deploy encrypted key: php decrypt-key.php <file.key.enc>  (asks for the passphrase)
-            // Prints the key (64 hex characters): phpxe-desktop's key file format.
-            $text = @file_get_contents($argv[1] ?? '') or exit("Usage: php decrypt-key.php <file.key.enc>\n");
+            // Opens an xe-deploy encrypted key: php decrypt-key.php <file.key.enc> [<key file to write>]
+            // Asks for the passphrase, then writes the key (64 hex characters, phpxe-desktop's key file format) to the
+            // file named (never over one; its folder is made), or prints it.
+            $text = @file_get_contents($argv[1] ?? '') or exit("Usage: php decrypt-key.php <file.key.enc> [<key file to write>]\n");
             $f = [];
             foreach (preg_split('~\R~', trim($text)) as $l)
                 if (preg_match('~^(\w+) (.+)$~', $l, $m))
                     $f[$m[1]] = $m[2];
             [, $ops, $mem] = explode(' ', $f['kdf']);
-            fwrite(STDERR, 'Passphrase: ');
-            system('stty -echo 2>/dev/null');
+            $tty = DIRECTORY_SEPARATOR !== '\\';      // Windows has no stty: the passphrase shows there as it's typed
+            fwrite(STDERR, $tty ? 'Passphrase: ' : 'Passphrase (shown as you type): ');
+            if ($tty)
+                system('stty -echo 2>/dev/null');
             $pass = rtrim((string)fgets(STDIN), "\r\n");
-            system('stty echo 2>/dev/null');
+            if ($tty)
+                system('stty echo 2>/dev/null');
             fwrite(STDERR, "\n");
             $key = sodium_crypto_pwhash(32, $pass, hex2bin($f['salt']), (int)$ops, (int)$mem, SODIUM_CRYPTO_PWHASH_ALG_ARGON2ID13);
             $seed = sodium_crypto_secretbox_open(hex2bin($f['data']), hex2bin($f['nonce']), $key);
@@ -486,7 +541,16 @@ final class Keys
                 fwrite(STDERR, "That passphrase doesn't open it.\n");
                 exit(1);
             }
-            echo $seed, "\n";
+            if (($out = $argv[2] ?? '') === '') {
+                echo $seed, "\n";
+                exit(0);
+            }
+            @mkdir(dirname($out), 0700, true);
+            $f = @fopen($out, 'x') or exit(file_exists($out) ? "$out exists already: nothing was written over it.\n" : "Couldn't create $out.\n");
+            fwrite($f, "$seed\n");
+            fclose($f);
+            @chmod($out, 0600);
+            fwrite(STDERR, "Wrote $out\n");
 
             PHP;
         self::Put("$dir/README.txt", $readme, true);
@@ -612,7 +676,7 @@ final class Keys
     /** A phpxe-keys/ copy (opened with its passphrase) into the vault. The phpxe-keys/ files stay. */
     public static function IntoVault(string $path, string $kind, string $passphrase, ?string $drive = null): array
     {
-        $dir = self::Target($path) . '/' . self::FOLDER;
+        $dir = self::Under(self::Target($path));
         $file = $kind === 'main' ? "$dir/signing.key.enc" : ($kind === 'backup' ? "$dir/backup.key.enc" : throw new \RuntimeException('Main or backup?'));
         $text = @file_get_contents($file);
         if ($text === false)

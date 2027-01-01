@@ -9,6 +9,15 @@ of its own: settings.json in its data folder.
   (which adds ~/.cargo/bin and the other per-user tool folders that exist; proc_open would look a bare name up on our
   own short PATH: "Couldn't start cargo" from the desktop menu). The only text from people that reaches a program is
   the release notes (an argument to `git tag -m` / `gh release`).
+- **Both systems** (Linux and Windows; `Phpxe\Desktop\Places` from phpxe-desktop says which and where the folders
+  are): `Proc::Env()` keeps Windows' `Path` spelling (read it with `Proc::Path($env)`, never `$env['PATH']`), joins
+  with PATH_SEPARATOR and adds `Places::BinDir()` + `%APPDATA%\Composer\vendor\bin` there; `Proc::Which` tries
+  .exe/.cmd/.bat and `Places::Runs`; `Proc::Run` reads the pipe without stream_select on Windows (it can't select a
+  pipe); `Proc::Detach` (what `Jobs::Spawn` uses) = `setsid -f` on Linux, `Desktop::Start` inside the app on Windows
+  (a process PHP starts there dies with the app's job object), else proc_open `bypass_shell` + `create_process_group`;
+  `Jobs::Alive` = /proc or `tasklist`, `Jobs::Kill` = the group's signal or `taskkill /T /F`; `/dev/null` is
+  `Places::Null()` (bin/job.php has no autoload: it spells NUL itself). Paths trimmed with `rtrim(…, '/\\')`.
+  Nothing else is Linux-only; keep it that way (no `setsid`, `stty`, `/proc`, `~/.config` outside a Places branch).
 - **Projects** = xe-developer's `projects` table (its SQLite beside our data folder, `Projects::XeDeveloperDb`, read
   with `SQLite3` read-only + `PRAGMA query_only`: never write it; not PDO, the bundled bulk PHP has no pdo_sqlite) + setting `projects`; removing one of xe-developer's = setting `hidden`.
 - **Recipe** (`Recipe::For`): version files (kinds json | cargo | regex; `Write()` replaces only the version's bytes,
@@ -25,7 +34,7 @@ of its own: settings.json in its data folder.
 - **Several at once** = `Batch` (src/Batch.php, bin/batch.php): `Plans()` = one `Git::FetchMany` (every project at
   once) then `Release::Plan(..., fetch: false)` each; `Start()` plans again, `Jobs::Queue`s an ordinary release job per
   project (meta `batch` = its id; state `queued` until it runs, `Jobs::Drop` takes one back) and spawns the runner
-  (`Jobs::Spawn`, setsid), which runs them one after another with bin/job.php in its own session and goes on after a
+  (`Jobs::Spawn` → `Proc::Detach`), which runs them one after another with bin/job.php as its child and goes on after a
   failure; batch-<id>.json/.pid/.exit beside the jobs, `Get()` adds each job's state and current step. `Stop()` kills
   the runner's group (`Jobs::Kill`: the group, else the pid), marks the running release stopped (`Jobs::MarkStopped`),
   drops the waiting ones. One batch at a time; a project with a release running or queued is refused. GET /api/batch,
@@ -39,7 +48,10 @@ of its own: settings.json in its data folder.
   cost in the file) in `<drive>/phpxe-keys/` + README + decrypt-key.php; the backup key is made on the drive and only
   decrypted in memory (`Replace` = endorse a new main key, `Endorse()` = phpxe-desktop's endorsement message). Never
   over a key (`WriteNew` = fopen x, `Put` = temp + rename). Passphrases never stored. `ToGitHub` = `gh secret set` with
-  the key on stdin (never argv) + `gh variable set` for endorsements. Drives = /proc/mounts under /run/media, /media.
+  the key on stdin (never argv) + `gh variable set` for endorsements. Drives = /proc/mounts under /run/media, /media
+  (Linux) or, on Windows, PowerShell's removable (DriveType 2) and USB-disk volumes (`Keys::WindowsDrives`, lines
+  `D:|LABEL`; tests feed `$mounts` either text). Key folders are joined with `Keys::Under()` (`D:\phpxe-keys`). The
+  key file = `Places::ToolConfig()/signing.key`. decrypt-key.php takes the key file to write as its second argument.
   **Drive vault** (region in Keys, xe-agent's `Vault*` client in lib/XeAgent.php, copied from xe-agent): items
   `VAULT_ITEMS` with data `VAULT_FORMAT` JSON {seed, public, endorsements}, public key also in the label; the vault's
   password is typed in xe-agent's window only; seeds only pass through memory; `Keys::$vault` = the connector (index.php),

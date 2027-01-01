@@ -327,7 +327,7 @@ async function renderKeys() {
   // The drive vault: these calls wait while the person types the vault's password in xe-agent's window.
   const inVault = (b, fn, done) => { toast('Type the vault\'s password in xe-agent\'s window…'); run(b, fn, done); };
   const vSave = qs('[data-v-save]', main);
-  if (vSave) vSave.onclick = () => inVault(vSave, () => api('/api/keys/vault/save', {}), (r) => `The main key is in the vault on ${r.saved.drive.split('/').pop()}.`);
+  if (vSave) vSave.onclick = () => inVault(vSave, () => api('/api/keys/vault/save', {}), (r) => `The main key is in the vault on ${r.saved.drive.split(/[\\/]/).filter(Boolean).pop()}.`);
   const vBackupBtn = qs('[data-v-backup]', main);
   if (vBackupBtn) vBackupBtn.onclick = () => {
     if (!confirm('Make the backup key in the drive vault?\n\nIt\'s made in memory and goes straight into the vault, never onto this computer. xe-agent asks for the vault\'s password and a password of the backup\'s own: keep both somewhere safe.')) return;
@@ -1013,12 +1013,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const opened = location.pathname === '/open' ? new URLSearchParams(location.search).get('path') : null;
   const fromHash = location.hash.startsWith('#p=') ? decodeURIComponent(location.hash.slice(3)) : null;
   let path = opened || fromHash;
-  if (opened && !state.projects.some((p) => p.path === opened.replace(/\/+$/, ''))) {
+  if (opened && !state.projects.some((p) => p.path === opened.replace(/[\\/]+$/, ''))) {
     try { path = (await api('/api/projects/add', { path: opened })).project.path; await loadProjects(); }
     catch (err) { toast(err.message, true); path = null; }
   }
   if (!opened && location.hash === '#keys') { show(KEYS); return; }
-  show(path && state.projects.some((p) => p.path === path.replace(/\/+$/, '')) ? path.replace(/\/+$/, '') : null);
+  show(path && state.projects.some((p) => p.path === path.replace(/[\\/]+$/, '')) ? path.replace(/[\\/]+$/, '') : null);
 })();
 
 // endregion
