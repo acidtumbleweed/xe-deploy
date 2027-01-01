@@ -122,9 +122,16 @@ else
                 fi
                 runtime="php-$minor-static-windows"
             fi
-            "$tool" build . --mode bundled --runtime "$runtime" --target "$target" -o "$out"
+            ok=0; "$tool" build . --mode bundled --runtime "$runtime" --target "$target" -o "$out" && ok=1
         else
-            "$tool" build . --mode fetched --target "$target" -o "$out"
+            ok=0; "$tool" build . --mode fetched --target "$target" -o "$out" && ok=1
+        fi
+        # A Windows build that fails (no Windows launcher in phpxe-desktop's release for this version, say) leaves
+        # the Windows files out and says so loudly; the Linux files above still ship.
+        if [ "$ok" != 1 ]; then
+            rm -f "$out"
+            echo "WARNING: the Windows file $out couldn't be built (see above): this release has no Windows files." >&2
+            break
         fi
         (cd dist/release && sha256sum "$(basename "$out")" > "$(basename "$out").sha256")
         if [ -n "${PHPXE_SIGNING_KEY:-}" ]; then
