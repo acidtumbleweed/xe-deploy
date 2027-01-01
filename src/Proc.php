@@ -50,6 +50,10 @@ final class Proc
         foreach ($extraDirs as $dir)
             if (!in_array($dir, $path, true))
                 $path[] = $dir;
+        // A Windows install has no php on the PATH (the installer registers a runtime instead): what a project's
+        // commands call as `php` (composer test, Composer's .bat proxies) is the registered PHP, else this app's own.
+        if ($windows && self::Which('php', implode(PATH_SEPARATOR, $path)) === null)
+            $path[] = dirname(self::RegisteredPhp() ?? PHP_BINARY);
         $env[$pathKey] = implode(PATH_SEPARATOR, $path);
         // Inside a built xe-deploy, the launcher set these for the bundled PHP: your shells and builds get your own.
         if (($rt = self::BundledRuntime()) !== null)
@@ -128,6 +132,20 @@ final class Proc
      * Programs are started by this full path: proc_open looks a bare name up on xe-deploy's own PATH, not the one it
      * hands the program.
      */
+    /** The PHP phpxe-desktop's runtimes.json names as default (what the Windows installer registers), if it's there. */
+    public static function RegisteredPhp(): ?string
+    {
+        foreach ([Places::ToolConfig(), Places::SystemConfig()] as $dir)
+        {
+            $c = json_decode((string)@file_get_contents($dir . Places::Sep() . 'runtimes.json'), true);
+            $php = is_array($c) && is_string($c['default'] ?? null) ? (string)(($c['runtimes'][$c['default']] ?? [])['php'] ?? '') : '';
+            $php = Projects::Plain($php);
+            if ($php !== '' && is_file($php))
+                return $php;
+        }
+        return null;
+    }
+
     public static function Which(string $name, ?string $path = null): ?string
     {
         if (str_contains($name, '/') || str_contains($name, '\\'))

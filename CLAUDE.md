@@ -11,7 +11,10 @@ of its own: settings.json in its data folder.
   the release notes (an argument to `git tag -m` / `gh release`).
 - **Both systems** (Linux and Windows; `Phpxe\Desktop\Places` from phpxe-desktop says which and where the folders
   are): `Proc::Env()` keeps Windows' `Path` spelling (read it with `Proc::Path($env)`, never `$env['PATH']`), joins
-  with PATH_SEPARATOR and adds `Places::BinDir()` + `%APPDATA%\Composer\vendor\bin` there; a folder given from
+  with PATH_SEPARATOR and adds `Places::BinDir()` + `%APPDATA%\Composer\vendor\bin` there, and on Windows the
+  registered PHP's folder (`Proc::RegisteredPhp()` = runtimes.json's default, else this app's own) when nothing on
+  the PATH answers to php: a project's `composer test` and Composer's .bat proxies call `php` (our own composer.json
+  scripts say `@php`); a folder given from
   outside (`xe-deploy <folder>` = /open?path=) goes through `Projects::Plain` first (launchers before phpxe-desktop
   0.5.36 sent Windows paths as `\\?\C:\…`, which realpath refuses); `Proc::Which` tries
   .exe/.cmd/.bat and `Places::Runs`; `Proc::Run` reads the pipe without stream_select on Windows (it can't select a
