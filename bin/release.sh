@@ -102,7 +102,7 @@ target=x86_64-windows
 if [ "$windows" != 1 ] || [ "$arch" != x86_64 ]; then
     :
 elif ! "$tool" --help 2>&1 | grep -q -- '--target'; then
-    echo "Skipping the Windows files: phpxe-desktop $have doesn't build for other systems yet (0.5.35 and later do)."
+    echo "Skipping the Windows files: phpxe-desktop $have doesn't build for other systems yet (releases after 0.5.34 do)."
 else
     for kind in $builds; do
         case "$kind" in
