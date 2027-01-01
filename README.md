@@ -159,6 +159,13 @@ say). Release jobs are started through phpxe-desktop on Windows (a program PHP s
 and stopped with their whole process tree. Drives are the removable and USB volumes. xe-developer's project list is
 read from `%APPDATA%\com.acidtumbleweed.xedeveloper`.
 
+**Releasing from Windows.** The check before a release runs the project's tests (`composer test`) on this computer, so
+they have to pass on Windows: composer.json scripts say `@php …` (there is no `php` command; xe-deploy also puts the
+PHP registered with phpxe-desktop on the PATH of what it runs), and the tests need no shell, `/proc` or POSIX file
+modes. The Windows files themselves are built by the release workflow's Linux runner, so nothing is compiled here.
+If `git`, `gh` or Composer can't reach the internet, or Composer fails writing a zip, it's usually a firewall or
+antivirus deciding per program: see [phpxe-desktop's Windows guide](https://github.com/acidtumbleweed/phpxe-desktop/blob/main/docs/WINDOWS.md#security-software).
+
 Releases of
 xe-deploy itself are built by `.github/workflows/release.yml` on a pushed `v<version>` tag (`bin/release.sh`, signed
 with the repository secret `PHPXE_SIGNING_KEY`), so xe-deploy can release itself.
