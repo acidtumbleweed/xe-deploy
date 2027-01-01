@@ -58,7 +58,7 @@ final class Projects
     /** Adds a git repository's top folder. Returns it. */
     public function Add(string $path): array
     {
-        $real = realpath(trim($path));
+        $real = realpath(self::Plain(trim($path)));
         if ($real === false || !is_dir($real))
             throw new \InvalidArgumentException("There's no folder at $path.");
         if (!is_dir("$real/.git") || !Git::IsRepo($real))
@@ -74,6 +74,17 @@ final class Projects
             $this->settings->Set('projects', $mine);
         }
         return ['path' => $real, 'name' => self::NameOf($real)];
+    }
+
+    /**
+     * A Windows path without the "verbatim" prefix a canonical path carries there (\\?\C:\dev\app: what
+     * phpxe-desktop launchers before 0.5.36 put in `xe-deploy <folder>`'s open URL; PHP's realpath doesn't take it).
+     */
+    public static function Plain(string $path): string
+    {
+        if (str_starts_with($path, '\\\\?\\UNC\\'))
+            return '\\\\' . substr($path, 8);
+        return str_starts_with($path, '\\\\?\\') ? substr($path, 4) : $path;
     }
 
     /** Takes $path off the list (one of xe-developer's is hidden here: xe-developer keeps it). */

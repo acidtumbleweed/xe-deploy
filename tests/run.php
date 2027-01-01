@@ -615,6 +615,10 @@ test('the project list reads xe-developer\'s, and hides without changing it', fu
     same(['gone', 'iota'], array_column($projects->List(), 'name'));
     same(false, $projects->List()[0]['exists']);
     same('kappa', $projects->Add($b)['name']);
+    same('kappa', $projects->Add('\\\\?\\' . $b)['name'], 'a verbatim path (an older launcher\'s open URL) finds the folder');
+    same('C:\\dev\\app', Projects::Plain('\\\\?\\C:\\dev\\app'));
+    same('\\\\server\\share\\app', Projects::Plain('\\\\?\\UNC\\server\\share\\app'));
+    same('/home/me/app', Projects::Plain('/home/me/app'));
     ok($projects->Known($b) && $projects->Known($a) && !$projects->Known('/etc'), 'known');
     $projects->Remove($a);
     ok(!$projects->Known($a), 'hidden here');

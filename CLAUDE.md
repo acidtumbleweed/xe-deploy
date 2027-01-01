@@ -11,7 +11,9 @@ of its own: settings.json in its data folder.
   the release notes (an argument to `git tag -m` / `gh release`).
 - **Both systems** (Linux and Windows; `Phpxe\Desktop\Places` from phpxe-desktop says which and where the folders
   are): `Proc::Env()` keeps Windows' `Path` spelling (read it with `Proc::Path($env)`, never `$env['PATH']`), joins
-  with PATH_SEPARATOR and adds `Places::BinDir()` + `%APPDATA%\Composer\vendor\bin` there; `Proc::Which` tries
+  with PATH_SEPARATOR and adds `Places::BinDir()` + `%APPDATA%\Composer\vendor\bin` there; a folder given from
+  outside (`xe-deploy <folder>` = /open?path=) goes through `Projects::Plain` first (launchers before phpxe-desktop
+  0.5.36 sent Windows paths as `\\?\C:\…`, which realpath refuses); `Proc::Which` tries
   .exe/.cmd/.bat and `Places::Runs`; `Proc::Run` reads the pipe without stream_select on Windows (it can't select a
   pipe); `Proc::Detach` (what `Jobs::Spawn` uses) = `setsid -f` on Linux, `Desktop::Start` inside the app on Windows
   (a process PHP starts there dies with the app's job object), else proc_open `bypass_shell` + `create_process_group`;
