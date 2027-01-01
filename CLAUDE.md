@@ -77,3 +77,6 @@ of its own: settings.json in its data folder.
   `PHP_CLI_SERVER_WORKERS=4 php -S 127.0.0.1:8180 -t public` + Playwright; the built app: `phpxe-desktop build . -o
   /tmp/x`, xvfb-run with `~/.local/share/com.acidtumbleweed.xedeploy/.install-declined`, then drive its server with
   the PHPXE_TOKEN from the php process's environment.
+- **The phpxe-desktop PHP library comes from composer.lock**, not from the untracked vendor/ folder: a change that needs newer
+  `php/src` code (`Places`, `Desktop::Start`…) needs `composer update acidtumbleweed/phpxe-desktop` and the lock committed
+  before the release, else the built app throws "Class … not found" while the checkout works.
